@@ -18,7 +18,7 @@ from urllib.parse import quote, quote_plus
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from onecli._errors import OneCLIApiError, OneCLIError, OneCLIRequestError
-from onecli._js import js_number
+from onecli._js import js_number, js_pairs, js_usv
 from onecli._url import parse_http_url, scheme_of
 from onecli._version import SDK_VERSION
 from onecli.types._openapi import ErrorDetail
@@ -41,6 +41,7 @@ __all__ = [
     "check_idempotency_key",
     "check_timeout",
     "decode",
+    "json_body",
     "normalize_base_url",
     "parse_json",
     "retry_after_of",
@@ -209,16 +210,18 @@ def seg(value: object) -> str:
         msg = "An id cannot be . or .."
         raise OneCLIError(msg)
     try:
-        # The characters JavaScript's encodeURIComponent leaves as they are.
-        return quote(value, safe="!'()*-._~", encoding="utf-8", errors="strict")
+        # The characters JavaScript's encodeURIComponent leaves as they are. It
+        # throws on a lone surrogate, and so does this.
+        return quote(js_pairs(value), safe="!'()*-._~", encoding="utf-8", errors="strict")
     except UnicodeEncodeError:
         msg = "An id must be text that UTF-8 can carry."
         raise OneCLIError(msg) from None
 
 
 def _form(value: str) -> str:
-    # application/x-www-form-urlencoded, as URLSearchParams writes it.
-    return quote_plus(value, safe="*").replace("~", "%7E")
+    # application/x-www-form-urlencoded, as URLSearchParams writes it: a lone
+    # surrogate goes as U+FFFD.
+    return quote_plus(js_usv(value), safe="*").replace("~", "%7E")
 
 
 def _query_value(value: str | int | bool) -> str:  # noqa: FBT001 - a query value, not a flag
@@ -250,6 +253,20 @@ def _reject_constant(name: str) -> object:
 def parse_json(text: str) -> object:
     """Parse JSON the way JavaScript's JSON.parse does: NaN and Infinity are not JSON."""
     return json.loads(text, parse_constant=_reject_constant)
+
+
+def json_body(body: object) -> bytes:
+    r"""A request body, written as JSON.stringify writes it: compact, in UTF-8.
+
+    UTF-8 cannot carry a lone surrogate (text decoded with ``surrogateescape``
+    holds them), so such a body is written with every non-ASCII character
+    escaped: the same JSON, and a lone surrogate comes out as JSON.stringify
+    writes it, ``"\ud800"``.
+    """
+    try:
+        return json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+    except UnicodeEncodeError:
+        return json.dumps(body, separators=(",", ":")).encode()
 
 
 def retry_after_of(value: str | None) -> float | None:

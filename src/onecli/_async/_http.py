@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import json
 import uuid
 from dataclasses import dataclass
 from http.cookiejar import CookieJar, DefaultCookiePolicy
@@ -34,6 +33,7 @@ from onecli._wire import (
     api_error,
     check_idempotency_key,
     check_timeout,
+    json_body,
     normalize_base_url,
     not_json,
     parse_json,
@@ -218,11 +218,7 @@ class AsyncHttp:
             extra[IDEMPOTENCY_HEADER] = str(uuid.uuid4())
         is_keyed = method == "POST" and IDEMPOTENCY_HEADER in extra
         url = url_with_query(self.base_url, path, query)
-        content = (
-            None
-            if body is None
-            else json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
-        )
+        content = None if body is None else json_body(body)
         sent = self._headers(extra, anonymous=anonymous, has_body=content is not None)
 
         deadline = self._clock.now() + try_ms * (retries + 1)

@@ -15,6 +15,7 @@ from onecli._wire import (
     check_timeout,
     decode,
     form_query,
+    json_body,
     normalize_base_url,
     not_json,
     parse_json,
@@ -132,6 +133,20 @@ class TestBuildingABody:
         ]
         assert to_wire("plain") == "plain"
 
+    def test_writes_json_as_json_stringify_does(self) -> None:
+        # The bytes node's JSON.stringify gives for the same values.
+        body = {"b": "é", "d": "\u2028", "e": "\x7f", "f": "</", "n": [1, True, None]}
+        assert (
+            json_body(body)
+            == '{"b":"é","d":"\u2028","e":"\x7f","f":"</","n":[1,true,null]}'.encode()
+        )
+
+    def test_escapes_a_lone_surrogate_as_json_stringify_does(self) -> None:
+        # JSON.stringify({a: "\ud800", b: "é"}) is {"a":"\ud800","b":"é"}: the same JSON.
+        written = json_body({"a": "\ud800", "b": "é"})
+        assert written == b'{"a":"\\ud800","b":"\\u00e9"}'
+        assert parse_json(written.decode()) == {"a": "\ud800", "b": "é"}
+
 
 class TestAPathSegment:
     @pytest.mark.parametrize(
@@ -146,6 +161,8 @@ class TestAPathSegment:
             ("...", "..."),
             ("é", "%C3%A9"),
             ("\U0001f600", "%F0%9F%98%80"),
+            # encodeURIComponent reads a pair as its character.
+            ("\ud83d\ude00", "%F0%9F%98%80"),
         ],
     )
     def test_encodes_as_encode_uri_component_does(self, value: str, encoded: str) -> None:
@@ -160,6 +177,7 @@ class TestAPathSegment:
             (".", r"^An id cannot be \. or \.\.$"),
             ("..", r"^An id cannot be \. or \.\.$"),
             ("\ud800", r"^An id must be text that UTF-8 can carry\.$"),
+            ("a\udc00b", r"^An id must be text that UTF-8 can carry\.$"),
         ],
     )
     def test_refuses(self, value: object, message: str) -> None:
@@ -186,6 +204,22 @@ class TestAQuery:
         assert form_query([("agent_name", "my bot & co"), ("x", "é")]) == (
             "agent_name=my+bot+%26+co&x=%C3%A9"
         )
+
+    @pytest.mark.parametrize(
+        ("value", "written"),
+        [
+            # What node's URLSearchParams writes for each.
+            ("\ud800", "%EF%BF%BD"),
+            ("a\udc00b", "a%EF%BF%BDb"),
+            ("\ud83d\ude00", "%F0%9F%98%80"),
+            ("\ude00\ud83d", "%EF%BF%BD%EF%BF%BD"),
+        ],
+    )
+    def test_writes_a_lone_surrogate_as_url_search_params_does(
+        self, value: str, written: str
+    ) -> None:
+        assert url_with_query("https://api.test", "/v2/x", {"q": value}).endswith(f"?q={written}")
+        assert form_query([("q", value)]) == f"q={written}"
 
 
 class TestTheBaseUrl:

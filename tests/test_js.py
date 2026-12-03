@@ -10,7 +10,16 @@ import re
 
 import pytest
 
-from onecli._js import JS_SPACE_CLASS, js_integer, js_length, js_number, js_prefix, js_trim
+from onecli._js import (
+    JS_SPACE_CLASS,
+    js_integer,
+    js_length,
+    js_number,
+    js_pairs,
+    js_prefix,
+    js_trim,
+    js_usv,
+)
 
 NAN = float("nan")
 INF = float("inf")
@@ -119,6 +128,26 @@ def test_js_prefix_counts_utf16_units(text: str, units: int, prefix: str) -> Non
 )
 def test_js_length_counts_utf16_units(text: str, length: int) -> None:
     assert js_length(text) == length
+
+
+@pytest.mark.parametrize(
+    ("text", "usv", "pairs"),
+    [
+        ("plain é", "plain é", "plain é"),
+        ("\U0001f600", "\U0001f600", "\U0001f600"),
+        # A pair written as two code points is the one character, as in JavaScript.
+        ("\ud83d\ude00", "\U0001f600", "\U0001f600"),
+        ("\ud800", "\ufffd", "\ud800"),
+        ("a\udc00b", "a\ufffdb", "a\udc00b"),
+        ("\ude00\ud83d", "\ufffd\ufffd", "\ude00\ud83d"),
+        ("x\ud800\ud800y", "x\ufffd\ufffdy", "x\ud800\ud800y"),
+    ],
+)
+def test_js_usv_and_js_pairs_read_surrogates_as_javascript_does(
+    text: str, usv: str, pairs: str
+) -> None:
+    assert js_usv(text) == usv
+    assert js_pairs(text) == pairs
 
 
 @pytest.mark.parametrize(
