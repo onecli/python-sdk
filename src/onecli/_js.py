@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import Final
 
-__all__ = ["JS_SPACE_CLASS", "js_length", "js_number", "js_prefix", "js_trim"]
+__all__ = ["JS_SPACE_CLASS", "js_integer", "js_length", "js_number", "js_prefix", "js_trim"]
 
 # WhiteSpace and LineTerminator of ECMA-262: what `trim()`, `\s` and `Number()` skip.
 _JS_SPACE: Final = (
@@ -72,3 +72,18 @@ def js_prefix(text: str, units: int) -> str:
 def js_length(text: str) -> int:
     """``text.length``: the number of UTF-16 code units."""
     return len(text) + sum(1 for char in text if ord(char) > _MAX_UTF16)
+
+
+def js_integer(value: object) -> int | None:
+    """``value`` as an int when ``Number.isInteger(value)`` would be true, else None.
+
+    A whole float such as ``2.0`` counts. A bool does not: JavaScript's
+    ``true`` is not a number.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal
 
 from onecli._errors import OneCLIError
+from onecli._js import js_integer
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -108,7 +109,8 @@ def wait_ms(
 
 def check_max_retries(value: object) -> int:
     """Refuse a ``max_retries`` that is not a whole number from 0 to 10."""
-    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_RETRIES_LIMIT:
+    whole = js_integer(value)
+    if whole is None or not 0 <= whole <= MAX_RETRIES_LIMIT:
         msg = f"max_retries must be a whole number from 0 to {MAX_RETRIES_LIMIT}."
         raise OneCLIError(msg)
-    return value
+    return whole

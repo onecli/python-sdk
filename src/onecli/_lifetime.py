@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from typing import Final
 
 from onecli._errors import OneCLIError
-from onecli._js import js_trim
+from onecli._js import js_integer, js_trim
 
 __all__ = [
     "DEFAULT_TTL_SECONDS",
@@ -99,12 +99,8 @@ def resolve_expiry(
         msg = "expires_at is not a valid date."
         raise OneCLIError(msg)
 
-    ttl = DEFAULT_TTL_SECONDS if ttl_seconds is None else ttl_seconds
-    if (
-        isinstance(ttl, bool)
-        or not isinstance(ttl, int)
-        or not MIN_TTL_SECONDS <= ttl <= MAX_TTL_SECONDS
-    ):
+    ttl = js_integer(DEFAULT_TTL_SECONDS if ttl_seconds is None else ttl_seconds)
+    if ttl is None or not MIN_TTL_SECONDS <= ttl <= MAX_TTL_SECONDS:
         msg = (
             f"ttl_seconds must be a whole number from {MIN_TTL_SECONDS} (5 minutes) to "
             f"{MAX_TTL_SECONDS} (90 days). For an agent that never expires, write no_expiry=True."
