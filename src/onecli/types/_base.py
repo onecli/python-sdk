@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import (
     BaseModel,
@@ -23,7 +23,9 @@ class Model(BaseModel):
     is kept: read it with ``model_extra``.
     """
 
-    model_config = ConfigDict(extra="allow", validate_by_name=True, validate_by_alias=True)
+    model_config: ClassVar[ConfigDict] = ConfigDict(
+        extra="allow", validate_by_name=True, validate_by_alias=True
+    )
 
 
 def _open_enum(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:  # noqa: ANN401
