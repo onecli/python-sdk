@@ -1,7 +1,8 @@
 # python-sdk agent instructions
 
-`onecli` on PyPI: the official Python SDK for OneCLI. It is the Python twin of
-the Node SDK ([`onecli/node-sdk`](https://github.com/onecli/node-sdk),
+`onecli-sdk` on PyPI, imported as `onecli` (PyPI refuses the name `onecli` as
+too close to the `one-cli` project): the official Python SDK for OneCLI. It is
+the Python twin of the Node SDK ([`onecli/node-sdk`](https://github.com/onecli/node-sdk),
 `@onecli-sh/sdk`): the same calls, checks, messages, retries and errors, with
 Python names. Read the Node code before changing behavior here.
 

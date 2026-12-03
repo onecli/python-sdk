@@ -1,5 +1,5 @@
 <h1 align="center">
-  <code>onecli</code>
+  <code>onecli-sdk</code>
 </h1>
 
 <p align="center">
@@ -13,14 +13,14 @@
 </p>
 
 <p align="center">
-  <a href="https://pypi.org/project/onecli/">
-    <img src="https://img.shields.io/pypi/v/onecli.svg" alt="PyPI version" />
+  <a href="https://pypi.org/project/onecli-sdk/">
+    <img src="https://img.shields.io/pypi/v/onecli-sdk.svg" alt="PyPI version" />
   </a>
   <a href="https://github.com/onecli/python-sdk/blob/main/LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" />
   </a>
-  <a href="https://pypi.org/project/onecli/">
-    <img src="https://img.shields.io/pypi/pyversions/onecli.svg" alt="Python versions" />
+  <a href="https://pypi.org/project/onecli-sdk/">
+    <img src="https://img.shields.io/pypi/pyversions/onecli-sdk.svg" alt="Python versions" />
   </a>
 </p>
 
@@ -29,10 +29,10 @@
 ## Installation
 
 ```bash
-pip install onecli
+pip install onecli-sdk
 ```
 
-Python 3.11 or later. It needs `httpx2`, `anyio` and `pydantic` 2. Every call is there twice: `OneCLI` blocks, `AsyncOneCLI` is the same with `await`, on asyncio or trio. This is the Python twin of the Node SDK, [`@onecli-sh/sdk`](https://github.com/onecli/node-sdk) 4.1: the same calls, checks, retries and errors, with Python names.
+You install `onecli-sdk` and import `onecli` (`from onecli import OneCLI`). Python 3.11 or later. It needs `httpx2`, `anyio` and `pydantic` 2. Every call is there twice: `OneCLI` blocks, `AsyncOneCLI` is the same with `await`, on asyncio or trio. This is the Python twin of the Node SDK, [`@onecli-sh/sdk`](https://github.com/onecli/node-sdk) 4.1: the same calls, checks, retries and errors, with Python names.
 
 ## Two parts, one package
 
