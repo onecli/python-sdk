@@ -174,7 +174,7 @@ These show in the dashboard and in the activity list. None of them decides what 
 
 ## Owner calls
 
-Every argument after the first ids is a keyword argument.
+Ids, and the one value a call is about (a key's new value, a version), come first. Every other argument is keyword-only.
 
 | Call | Route |
 | --- | --- |
@@ -303,7 +303,7 @@ uv build && bash scripts/check-package.sh   # Build, install the wheel in an emp
 bash scripts/sync-spec.sh                   # Copy openapi/v2.json from ../onecli-cloud (origin/main) and regenerate
 CHECK=1 bash scripts/sync-spec.sh           # Exit 1 when the copy is out of date
 bash scripts/sync-fixtures.sh [CHECK]       # Copy (or check) node-sdk's agent-env cases from ../node-sdk
-ONECLI_LIVE_URL=... ONECLI_LIVE_KEY=... uv run pytest tests/live  # Live test, deletes what it makes
+ONECLI_LIVE_URL=... ONECLI_LIVE_KEY=... uv run pytest tests/live --no-cov  # Live test, deletes what it makes
 ```
 
 The async code in `src/onecli/_async` is written by hand. The sync code is made from it, so the two cannot drift: edit `_async`, then run `gen_sync.py`. `openapi/v2.json` is the server's API description, and the public types are made from it, so a change there shows up as a type error.
