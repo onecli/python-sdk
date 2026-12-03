@@ -1,0 +1,87 @@
+name: Publish
+
+on:
+  push:
+    tags:
+      - "v*"
+
+# Each job lists only the permissions it needs.
+permissions: {}
+
+# One publish at a time, and never one cut short.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  # Check, test and build with no publish rights. Code from dependencies,
+  # tests and the build runs only in this job.
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # to check out the repository
+    steps:
+      # The job needs no git access after the checkout, so keep no token in .git.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No dependency cache in a release run: it installs fresh.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          enable-cache: false
+
+      - name: The tag names the version in pyproject.toml
+        run: |
+          version=$(uv version --short)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "The tag $GITHUB_REF_NAME does not name the version in pyproject.toml, $version." >&2
+            exit 1
+          fi
+
+      - run: uv sync --locked
+      - run: uv run --locked ty check
+      - run: uv run --locked pyright
+      - run: uv run --locked pytest
+      - run: uv build --no-sources
+      - run: bash scripts/check-package.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  # Publish the built files. Only this job can publish, and it runs no code
+  # from the package or its dependencies: no checkout, no install, no build.
+  publish:
+    name: Publish to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/onecli/
+    # PyPI trusted publishing: PyPI checks this workflow's GitHub identity
+    # instead of a stored token. The project's settings on pypi.org name
+    # onecli/python-sdk, publish.yml and the environment pypi as its trusted
+    # publisher. The same identity signs the attestations.
+    permissions:
+      contents: read # what the download step may need, nothing it can change
+      id-token: write # to prove this workflow's identity to PyPI
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
+      # No token is set, on purpose: with none, a failed exchange cannot fall
+      # back to an old credential. Attestations (PEP 740) are on by default.
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

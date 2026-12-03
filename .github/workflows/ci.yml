@@ -1,0 +1,121 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+
+# Each job lists only the permissions it needs.
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # Every gate, on every Python the package supports.
+  build:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # to check out the repository
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          python-version: ${{ matrix.python }}
+
+      - run: uv sync --locked
+      - run: uv run --locked ruff format --check
+      - run: uv run --locked ruff check
+      - run: uv run --locked ty check
+      - run: uv run --locked pyright
+      - name: The sync code and the types still match their sources
+        run: |
+          uv run --locked python scripts/gen_sync.py --check
+          uv run --locked python scripts/gen_types.py --check
+      - run: uv run --locked pytest
+      - run: uv build
+      - run: bash scripts/check-package.sh
+
+  # The tests against the oldest version of each dependency that
+  # pyproject.toml allows, on the oldest Python, so its lower bounds hold.
+  lowest:
+    name: Lowest dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # to check out the repository
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          python-version: "3.11"
+
+      # Resolves the test dependencies again, so uv.lock changes in this job only.
+      - run: uv sync --resolution lowest-direct --no-default-groups --group test
+      - run: uv pip list
+      - run: uv run --no-sync pytest
+
+  # The agent-env cases still match node-sdk's, byte for byte.
+  fixtures:
+    name: node-sdk fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # to check out the repository
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: python-sdk
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: onecli/node-sdk
+          path: node-sdk
+          persist-credentials: false
+
+      - run: bash scripts/sync-fixtures.sh CHECK
+        working-directory: python-sdk
+        env:
+          REQUIRE_NODE_SDK: "1"
+
+  # The workflows and the runtime dependencies, with pinned tools.
+  audit:
+    name: Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # to check out the repository, and for zizmor's questions about actions
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+
+      - name: zizmor
+        run: uvx zizmor==1.33.1 .github/workflows
+        env:
+          # For the audits that ask GitHub about the actions used.
+          GH_TOKEN: ${{ github.token }}
+
+      - name: pip-audit
+        run: |
+          uv export --locked --no-default-groups --no-emit-project --format requirements.txt -o "$RUNNER_TEMP/runtime.txt"
+          uvx pip-audit==2.10.1 --strict --disable-pip --require-hashes -r "$RUNNER_TEMP/runtime.txt"
