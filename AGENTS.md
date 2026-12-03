@@ -89,7 +89,9 @@ CI runs them on Python 3.11 to 3.15. Development uses 3.14 (`.python-version`).
 - release-please (manifest mode, `release-please-config.json`) opens the
   release pull request. It bumps `pyproject.toml` and the project's entry in
   `uv.lock` together. Below 1.0 a breaking change (`!`) moves the minor
-  version, as a `feat` does.
+  version, as a `feat` does. `always-update` makes it rebuild that pull
+  request on every push to `main`, so it stays up to date with `main`, as the
+  branch ruleset requires, even when the new commits add no release notes.
 - Merging the release pull request tags `vX.Y.Z`. `publish.yml` then builds
   and tests with no rights, and a second job publishes to PyPI by trusted
   publishing (environment `pypi`), with attestations.
