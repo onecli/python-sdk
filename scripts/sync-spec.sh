@@ -1,19 +1,27 @@
 #!/usr/bin/env bash
 # Copy the v2 API spec from a onecli-cloud checkout and regenerate the types.
 #
-#   bash scripts/sync-spec.sh                     # from ../onecli-cloud at origin/main
+#   bash scripts/sync-spec.sh                     # from the onecli-cloud checkout at origin/main
 #   bash scripts/sync-spec.sh <cloud dir> <ref>   # another checkout or ref
 #   CHECK=1 bash scripts/sync-spec.sh ...         # change nothing, exit 1 when out of date
+#
+# The default checkout is the one next to this repo's main checkout, so a
+# worktree finds it too.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-cloud=${1:-../onecli-cloud}
+main_checkout=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+cloud=${1:-$main_checkout/../onecli-cloud}
 ref=${2:-origin/main}
 spec=packages/api/openapi/v2.json
 
 git -C "$cloud" fetch --quiet origin
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+cleanup() {
+  rm -f "$tmp/v2.json"
+  rmdir "$tmp"
+}
+trap cleanup EXIT
 git -C "$cloud" show "$ref:$spec" > "$tmp/v2.json"
 
 if [ "${CHECK:-}" = "1" ]; then
