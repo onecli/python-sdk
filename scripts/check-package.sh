@@ -55,8 +55,10 @@ wheel=$tmp/dist/$name-$version-py3-none-any.whl
 [ "$(find "$tmp/dist" -name '*.whl' -o -name '*.tar.gz' | wc -l | tr -d ' ')" = 2 ] \
   || fail "uv build made more than the sdist and the wheel"
 
-# An empty virtualenv outside the repo, with the Python this project uses.
-quiet "uv venv" uv venv --no-project --python "$(uv python find)" "$tmp/venv"
+# An empty virtualenv outside the repo, with the Python of the project's own
+# environment (the one `uv sync` made, so UV_PYTHON and UV_PROJECT_ENVIRONMENT count).
+project_python=$(uv run --locked python -c 'import sys; print(sys.executable)')
+quiet "uv venv" uv venv --no-project --python "$project_python" "$tmp/venv"
 python=$tmp/venv/bin/python
 
 # 2. Each file holds the package's tracked files and its own metadata, nothing else.
