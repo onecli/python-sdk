@@ -777,8 +777,8 @@ class Agents:
     def create(
         self,
         *,
-        vault_id: str | None = None,
-        vault_name: str | None = None,
+        vault_id: str,
+        vault_name: None = None,
         name: str | None = None,
         runtime: AgentRuntime | None = None,
         host: str | None = None,
@@ -798,8 +798,50 @@ class Agents:
     def create(
         self,
         *,
-        vault_id: str | None = None,
-        vault_name: str | None = None,
+        vault_name: str,
+        vault_id: None = None,
+        name: str | None = None,
+        runtime: AgentRuntime | None = None,
+        host: str | None = None,
+        provider: str | None = None,
+        kind: str | None = None,
+        ttl_seconds: int | None = None,
+        expires_at: datetime | str | None = None,
+        no_expiry: bool = False,
+        home: str | None = None,
+        held_credential: None = None,
+        replace: None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> ConnectedAgent: ...
+
+    @overload
+    def create(
+        self,
+        *,
+        vault_id: str,
+        vault_name: None = None,
+        name: str | None = None,
+        runtime: AgentRuntime | None = None,
+        host: str | None = None,
+        provider: str | None = None,
+        kind: str | None = None,
+        ttl_seconds: int | None = None,
+        expires_at: datetime | str | None = None,
+        no_expiry: bool = False,
+        home: str | None = None,
+        held_credential: str,
+        replace: bool | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> ConnectedAgent | KeptAgent: ...
+
+    @overload
+    def create(
+        self,
+        *,
+        vault_name: str,
+        vault_id: None = None,
         name: str | None = None,
         runtime: AgentRuntime | None = None,
         host: str | None = None,
