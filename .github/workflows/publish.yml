@@ -67,7 +67,7 @@ jobs:
     timeout-minutes: 10
     environment:
       name: pypi
-      url: https://pypi.org/project/onecli/
+      url: https://pypi.org/project/onecli-sdk/
     # PyPI trusted publishing: PyPI checks this workflow's GitHub identity
     # instead of a stored token. The project's settings on pypi.org name
     # onecli/python-sdk, publish.yml and the environment pypi as its trusted

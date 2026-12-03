@@ -1,5 +1,5 @@
 [project]
-name = "onecli"
+name = "onecli-sdk"
 version = "0.1.0"
 description = "Official Python SDK for OneCLI: manage vaults, items and agents, and let an agent see what it can use."
 readme = "README.md"
