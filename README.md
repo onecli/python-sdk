@@ -126,7 +126,14 @@ Good to know:
 
 ### What works through the gateway
 
-The Node SDK's README has the table of clients checked with the hosted gateway. In short: `curl`, `git`, `pip` and Python `requests` work through the proxy settings. Python `urllib` and `wget` cannot use an HTTPS proxy: give them `agent.base_url(host)`.
+Checked with the hosted gateway, in a sandbox that allows only `agent.allow_hosts`:
+
+| Client | Works |
+| --- | --- |
+| `curl`, `git`, `pip`, `uv`, Python `requests`, `httpx2` | Yes |
+| `wget`, Python `urllib` | No. They cannot use an HTTPS proxy. Use `agent.base_url(host)`. |
+
+The SDK itself goes straight to the API: `agent.env` names the API in `NO_PROXY`. The Node SDK's README covers the clients of other languages.
 
 Call `https://` addresses. The gateway refuses a plain `http://` call to a host that has an item (403 `cleartext_refused`), so a key never travels in clear text.
 
