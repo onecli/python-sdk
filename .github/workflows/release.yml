@@ -1,0 +1,33 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+
+# Each job lists only the permissions it needs.
+permissions: {}
+
+# One run at a time on main, each to its end.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Release pull request and tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # for the release branch, the tag and the GitHub release
+      pull-requests: write # for the release pull request
+    steps:
+      # A token of its own, so the release pull request runs CI and the tag
+      # it pushes starts publish.yml (a push made with GITHUB_TOKEN starts no
+      # workflow). release-please-config.json and the manifest say the rest.
+      - name: release-please
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ secrets.ONECLI_OSS_RELEASE }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
