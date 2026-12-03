@@ -4,8 +4,11 @@ Node's SDK checks addresses with the WHATWG URL parser. This module reads the
 same hosts the same way for the forms that matter here: host names are put in
 lower case, IPv4 addresses written as numbers in other bases become the
 dotted form, IPv6 addresses take their short form, and a port is 0 to 65535.
-It is stricter than WHATWG in a few odd corners (spaces or backslashes in a
-URL, a percent sign in a host): those are refused instead of repaired.
+
+Where it cannot read a URL exactly as WHATWG does, it refuses it instead of
+guessing: spaces, tabs or backslashes anywhere, ``https:`` without ``//``, a
+percent sign in a host, and a host with letters outside ASCII (write its
+``xn--`` form). WHATWG repairs or converts these.
 """
 
 from __future__ import annotations
@@ -78,7 +81,8 @@ def scheme_of(raw: str) -> str | None:
 def _ipv4_number(part: str) -> int | None:
     if part[:2] in {"0x", "0X"}:
         digits = part[2:]
-        return int(digits, 16) if digits == "" or _HEX.fullmatch(digits) else None
+        # WHATWG reads a bare 0x as 0.
+        return int(digits or "0", 16) if _HEX.fullmatch(digits) else None
     if len(part) > 1 and part[0] == "0":
         return int(part[1:], 8) if _OCTAL.fullmatch(part[1:]) else None
     return int(part) if _DIGITS.fullmatch(part) else None
@@ -117,6 +121,8 @@ def _ipv4(host: str) -> str | None:
 
 def _ipv6(inside: str) -> str | None:
     """The WHATWG form of an IPv6 address, or None when it is not a valid one."""
+    if "%" in inside:  # A zone id, which Python reads and WHATWG refuses.
+        return None
     try:
         packed = ipaddress.IPv6Address(inside).packed
     except ValueError:
@@ -139,24 +145,32 @@ def _ipv6(inside: str) -> str | None:
 
 
 def _domain(host: str) -> str | None:
-    try:
-        ascii_host = host.encode("idna").decode("ascii") if not host.isascii() else host
-    except UnicodeError:
+    # Python's IDNA rules are older than WHATWG's and give another host for a
+    # few letters (faß.de), so a host outside ASCII is refused, not converted.
+    if not host.isascii():
         return None
-    ascii_host = ascii_host.lower()
+    ascii_host = host.lower()
     for label in ascii_host.split("."):
-        if label.startswith("xn--"):
-            try:
-                label[4:].encode("ascii").decode("punycode")
-            except UnicodeError:
-                return None
-            if label[4:] == "":
-                return None
+        if label.startswith("xn--") and not _valid_xn_label(label):
+            return None
     if _FORBIDDEN_HOST.search(ascii_host):
         return None
     if _ends_in_number(ascii_host):
         return _ipv4(ascii_host)
     return ascii_host
+
+
+def _valid_xn_label(label: str) -> bool:
+    """Whether an ``xn--`` label decodes to a name with letters outside ASCII.
+
+    WHATWG also checks which letters, with rules Python does not ship, so it
+    refuses some labels taken here. It takes none that are refused here.
+    """
+    try:
+        name = label[4:].encode("ascii").decode("punycode")
+    except UnicodeError:
+        return False
+    return not name.isascii()
 
 
 def _host(raw_host: str) -> str | None:
