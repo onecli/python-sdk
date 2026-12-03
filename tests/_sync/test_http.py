@@ -426,6 +426,15 @@ class TestWhatIsRead:
         assert len(calls) == 1
         assert clock.sleeps == []
 
+    def test_a_body_left_unread_is_ended_before_the_call_fails(self) -> None:
+        # The pieces after the limit are read on and dropped once the response
+        # is closed, so no layer under the body is left for the garbage collector.
+        big = Chunks([b"x" * (MAX_BODY + 1), b"rest"])
+        http, _ = make(httpx2.Response(200, stream=big), clock=FakeClock())
+        with pytest.raises(OneCLIError, match=r"body that is too large"):
+            http.json("GET", "/v2/vaults")
+        assert big.ended
+
     def test_a_body_of_4_mib_is_read(self) -> None:
         body = json.dumps({"pad": "x" * (MAX_BODY - 20)}).encode()
         assert len(body) <= MAX_BODY

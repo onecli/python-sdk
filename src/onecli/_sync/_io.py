@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Protocol, TypeVar
 import httpx2
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator, Iterator
     from http.cookiejar import CookieJar
 
 __all__ = [
@@ -92,9 +92,19 @@ def new_client(cookies: CookieJar) -> httpx2.Client:
     return httpx2.Client(cookies=cookies, follow_redirects=False)
 
 
-def read_chunks(response: httpx2.Response) -> AbstractContextManager[Iterator[bytes]]:
-    """The body in pieces.
+@contextlib.contextmanager
+def read_chunks(response: httpx2.Response) -> Generator[Iterator[bytes]]:
+    """The body in pieces. Every layer under it has ended when the block ends.
 
-    A read that stops early leaves nothing open: closing the response ends it.
+    As in the async twin: the response is closed first, then the pieces are
+    read on until the closed connection fails inside the lowest layer. Without
+    it the garbage collector would end that layer, at some later time.
     """
-    return contextlib.nullcontext(response.iter_bytes())
+    body = response.iter_bytes()
+    try:
+        yield body
+    finally:
+        response.close()
+        with contextlib.suppress(httpx2.HTTPError):
+            for _ in body:
+                pass

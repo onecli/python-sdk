@@ -118,18 +118,24 @@ def transport(answer: Answer, calls: list[RecordedCall]) -> httpx2.MockTransport
 
 
 class Chunks(httpx2.SyncByteStream, httpx2.AsyncByteStream):
-    """A body sent in pieces, with ``between`` run before each piece."""
+    """A body sent in pieces, with ``between`` run before each piece.
+
+    ``ended`` turns True once the last piece was read, never on a close.
+    """
 
     def __init__(self, pieces: list[bytes], between: Callable[[], object] = lambda: None) -> None:
         self._pieces = pieces
         self._between = between
+        self.ended = False
 
     def __iter__(self) -> Iterator[bytes]:
         for piece in self._pieces:
             self._between()
             yield piece
+        self.ended = True
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         for piece in self._pieces:
             self._between()
             yield piece
+        self.ended = True

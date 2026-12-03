@@ -18,8 +18,8 @@ import anyio.lowlevel
 import httpx2
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-    from contextlib import AbstractAsyncContextManager, AbstractContextManager
+    from collections.abc import AsyncGenerator, AsyncIterator
+    from contextlib import AbstractContextManager
     from http.cookiejar import CookieJar
 
 __all__ = [
@@ -96,10 +96,23 @@ def new_client(cookies: CookieJar) -> httpx2.AsyncClient:
     return httpx2.AsyncClient(cookies=cookies, follow_redirects=False)
 
 
-def read_chunks(response: httpx2.Response) -> AbstractAsyncContextManager[AsyncIterator[bytes]]:
-    """The body in pieces, closed on leaving the block, not by the garbage collector.
+@contextlib.asynccontextmanager
+async def read_chunks(response: httpx2.Response) -> AsyncGenerator[AsyncIterator[bytes]]:
+    """The body in pieces. Every layer under it has ended when the block ends.
 
-    A read that stops early would otherwise leave the body's generator open
-    until the event loop finalizes it.
+    httpx2 closes its own generators when a read stops early, but not the
+    transport's one under them, which the event loop then finalizes later
+    (trio warns that it was not exhausted). So on leaving the block, the
+    response is closed first, which closes the connection under a body not
+    read to its end, and the pieces are then read on: the next read from the
+    closed connection fails inside the lowest layer, which ends every layer
+    on its way up. Pieces already received are dropped.
     """
-    return contextlib.aclosing(response.aiter_bytes())
+    body = response.aiter_bytes()
+    try:
+        yield body
+    finally:
+        await response.aclose()
+        with contextlib.suppress(httpx2.HTTPError):
+            async for _ in body:
+                pass
