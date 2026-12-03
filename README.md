@@ -135,7 +135,7 @@ Call `https://` addresses. The gateway refuses a plain `http://` call to a host 
 ```python
 onecli.agents.create(vault_id=vault_id)  # stops by itself after 1 hour
 onecli.agents.create(vault_id=vault_id, ttl_seconds=4 * 3600)  # 5 minutes to 90 days
-onecli.agents.create(vault_id=vault_id, expires_at=end_of_the_run)  # an aware datetime or an ISO 8601 string
+onecli.agents.create(vault_id=vault_id, expires_at=run_ends)  # an aware datetime, or ISO 8601
 onecli.agents.create(vault_id=vault_id, no_expiry=True)  # until it is disconnected
 ```
 
