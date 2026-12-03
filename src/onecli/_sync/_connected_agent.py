@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, NoReturn, Self
 
 from onecli._agent_env import SETUP_COMMAND, allow_hosts_for, build_agent_env, gateway_base_url
 from onecli._errors import OneCLIApiError
-from onecli._sync._io import Lock
+from onecli._sync._io import Lock, shielded
 from onecli._wire import Secret
 from onecli.types import AgentGateway
 
@@ -69,7 +69,6 @@ class ConnectedAgent:
         self._api_url = api_url
         self._home = home
         self._disconnect = disconnect
-        self._env: dict[str, str] | None = None
         self._disconnected = False
         self._lock = Lock()
 
@@ -92,18 +91,17 @@ class ConnectedAgent:
 
         The proxy settings, where the certificate files will be, and the
         credential. Pass it when you create the sandbox, then run
-        ``setup_command`` once. Do not log it. A copy each time.
+        ``setup_command`` once. Do not log it. A new copy each time: the
+        credential is never kept in it on the agent, so ``vars()`` cannot show it.
         """
-        if self._env is None:
-            self._env = build_agent_env(
-                credential=self._credential.reveal(),
-                agent_id=self.id,
-                vault_id=self.vault_id,
-                gateway=self._gateway,
-                api_url=self._api_url,
-                home=self._home,
-            )
-        return dict(self._env)
+        return build_agent_env(
+            credential=self._credential.reveal(),
+            agent_id=self.id,
+            vault_id=self.vault_id,
+            gateway=self._gateway,
+            api_url=self._api_url,
+            home=self._home,
+        )
 
     @property
     def setup_command(self) -> str:
@@ -158,7 +156,17 @@ class ConnectedAgent:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        self.disconnect()
+        # Runs to its end when the block was cancelled too: a credential left
+        # behind works until it expires. The call has its own deadline.
+        with shielded():
+            try:
+                self.disconnect()
+            except Exception as error:
+                # A failure replaces the block's own error, as in node-sdk, with
+                # the block's error as its context. Never a cancel or an interrupt.
+                if exc is None or isinstance(exc, Exception):
+                    raise
+                exc.add_note(f"Disconnecting agent {self.id} failed too: {error}")
 
     def __repr__(self) -> str:
         return (

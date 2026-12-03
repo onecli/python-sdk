@@ -11,7 +11,14 @@ from typing import TYPE_CHECKING, Final, cast
 
 import httpx2
 
-from onecli._async._io import REAL_CLOCK, Clock, checkpoint, new_client, try_deadline
+from onecli._async._io import (
+    REAL_CLOCK,
+    Clock,
+    checkpoint,
+    new_client,
+    read_chunks,
+    try_deadline,
+)
 from onecli._errors import OneCLIError
 from onecli._retry import NoAnswer, Outcome, StatusAnswer, check_max_retries, should_retry, wait_ms
 from onecli._wire import (
@@ -297,14 +304,15 @@ class AsyncHttp:
         """The whole body, at most MAX_BODY bytes, read before the try's time ends."""
         chunks: list[bytes] = []
         size = 0
-        async for chunk in response.aiter_bytes():
-            size += len(chunk)
-            if size > MAX_BODY:
-                raise _TooLargeError
-            chunks.append(chunk)
-            # Without an event loop no timer stops a slow read: the clock does.
-            if self._clock.now() > ends:
-                raise _ReadTimeoutError
+        async with read_chunks(response) as body:
+            async for chunk in body:
+                size += len(chunk)
+                if size > MAX_BODY:
+                    raise _TooLargeError
+                chunks.append(chunk)
+                # Without an event loop no timer stops a slow read: the clock does.
+                if self._clock.now() > ends:
+                    raise _ReadTimeoutError
         # As TextDecoder reads it: a BOM is dropped, broken bytes become U+FFFD.
         return b"".join(chunks).decode("utf-8-sig", errors="replace")
 

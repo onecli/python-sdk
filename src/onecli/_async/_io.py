@@ -7,6 +7,7 @@ names doing the same things without an event loop.
 
 from __future__ import annotations
 
+import contextlib
 import random
 import time
 from collections.abc import Awaitable, Callable
@@ -17,7 +18,8 @@ import anyio.lowlevel
 import httpx2
 
 if TYPE_CHECKING:
-    from contextlib import AbstractContextManager
+    from collections.abc import AsyncIterator
+    from contextlib import AbstractAsyncContextManager, AbstractContextManager
     from http.cookiejar import CookieJar
 
 __all__ = [
@@ -27,6 +29,8 @@ __all__ = [
     "PageLoader",
     "checkpoint",
     "new_client",
+    "read_chunks",
+    "shielded",
     "try_deadline",
 ]
 
@@ -74,6 +78,14 @@ async def checkpoint() -> None:
     await anyio.lowlevel.checkpoint()
 
 
+def shielded() -> AbstractContextManager[object]:
+    """Run a cleanup to its end even when the task around it is being cancelled.
+
+    Only for a call that has its own deadline, so it cannot hang.
+    """
+    return anyio.CancelScope(shield=True)
+
+
 def try_deadline(seconds: float) -> AbstractContextManager[object]:
     """Stop one try after ``seconds``, whatever it is waiting on. Raises TimeoutError."""
     return anyio.fail_after(seconds)
@@ -82,3 +94,12 @@ def try_deadline(seconds: float) -> AbstractContextManager[object]:
 def new_client(cookies: CookieJar) -> httpx2.AsyncClient:
     """The connection pool a client makes for itself, and closes with itself."""
     return httpx2.AsyncClient(cookies=cookies, follow_redirects=False)
+
+
+def read_chunks(response: httpx2.Response) -> AbstractAsyncContextManager[AsyncIterator[bytes]]:
+    """The body in pieces, closed on leaving the block, not by the garbage collector.
+
+    A read that stops early would otherwise leave the body's generator open
+    until the event loop finalizes it.
+    """
+    return contextlib.aclosing(response.aiter_bytes())

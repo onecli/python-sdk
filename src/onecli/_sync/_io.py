@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Protocol, TypeVar
 import httpx2
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from http.cookiejar import CookieJar
 
 __all__ = [
@@ -27,6 +28,8 @@ __all__ = [
     "PageLoader",
     "checkpoint",
     "new_client",
+    "read_chunks",
+    "shielded",
     "try_deadline",
 ]
 
@@ -73,6 +76,11 @@ def checkpoint() -> None:
     """Nothing to do without an event loop."""
 
 
+def shielded() -> AbstractContextManager[object]:
+    """Nothing to shield from without an event loop."""
+    return contextlib.nullcontext()
+
+
 def try_deadline(seconds: float) -> AbstractContextManager[object]:
     """No timer without an event loop: the transport checks its clock between reads instead."""
     del seconds
@@ -82,3 +90,11 @@ def try_deadline(seconds: float) -> AbstractContextManager[object]:
 def new_client(cookies: CookieJar) -> httpx2.Client:
     """The connection pool a client makes for itself, and closes with itself."""
     return httpx2.Client(cookies=cookies, follow_redirects=False)
+
+
+def read_chunks(response: httpx2.Response) -> AbstractContextManager[Iterator[bytes]]:
+    """The body in pieces.
+
+    A read that stops early leaves nothing open: closing the response ends it.
+    """
+    return contextlib.nullcontext(response.iter_bytes())

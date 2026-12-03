@@ -40,7 +40,6 @@ RULES: tuple[tuple[str, str], ...] = (
     (r"\b__aenter__\b", "__enter__"),
     (r"\b__aexit__\b", "__exit__"),
     (r"\baclose\b", "close"),
-    (r"\baiter_bytes\b", "iter_bytes"),
     (r"\bonecli\._async\b", "onecli._sync"),
     (r"\btests\._async\b", "tests._sync"),
     (r"\b_async/", "_sync/"),
@@ -55,7 +54,9 @@ RULES: tuple[tuple[str, str], ...] = (
 )
 
 # Words that must not be left in a made file.
-LEFTOVER = re.compile(r"\b(?:async|await|Async\w*|anyio|aclose|aiter\w*|asyncio|trio|Awaitable)\b")
+LEFTOVER = re.compile(
+    r"\b(?:async|await|Async\w*|anyio|aclose|aclosing|aiter\w*|asyncio|trio|Awaitable)\b"
+)
 
 
 @dataclass(frozen=True, slots=True)
