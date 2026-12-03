@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Final, Literal, cast
 
 from onecli._errors import OneCLIError
+from onecli._js import js_trim
 from onecli._url import HttpUrl, parse_http_url
 
 __all__ = [
@@ -146,7 +147,7 @@ def _no_proxy_for(api: HttpUrl, gateway: _Gateway) -> str:
     return ",".join(hosts)
 
 
-def build_agent_env(  # noqa: PLR0913 - the parts of one agent, each checked
+def build_agent_env(
     *,
     credential: object,
     agent_id: object,
@@ -225,7 +226,7 @@ def gateway_base_url(gateway: object, host: object) -> str:
     For a client that cannot use a proxy. The client must send the agent's
     credential as ``Authorization: Bearer``.
     """
-    upstream = host.strip().lower() if isinstance(host, str) else ""
+    upstream = js_trim(host).lower() if isinstance(host, str) else ""
     match = _UPSTREAM_RE.fullmatch(upstream)
     if not match or (match.group(1) is not None and int(match.group(1)) > _PORT_MAX):
         msg = "base_url: give the API's host, like api.example.com, with no scheme and no path."

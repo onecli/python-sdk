@@ -18,6 +18,7 @@ from urllib.parse import quote, quote_plus
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from onecli._errors import OneCLIApiError, OneCLIError, OneCLIRequestError
+from onecli._js import js_number
 from onecli._url import parse_http_url, scheme_of
 from onecli._version import SDK_VERSION
 from onecli.types._openapi import ErrorDetail
@@ -29,7 +30,9 @@ __all__ = [
     "DEFAULT_URL",
     "IDEMPOTENCY_HEADER",
     "MAX_BODY",
+    "NOT_GIVEN",
     "Method",
+    "NotGiven",
     "Query",
     "ResponseHook",
     "ResponseInfo",
@@ -86,6 +89,29 @@ class ResponseInfo:
 
 ResponseHook = Callable[[ResponseInfo], object]
 """Called after every answer with a :class:`ResponseInfo`. What it raises is ignored."""
+
+
+@typing.final
+class NotGiven:
+    """The default of an argument where ``None`` means something: it sends JSON ``null``.
+
+    Left at ``NOT_GIVEN``, the field is not sent at all.
+    """
+
+    __slots__ = ()
+
+    def __bool__(self) -> typing.Literal[False]:
+        return False
+
+    def __repr__(self) -> str:
+        return "NOT_GIVEN"
+
+    def __reduce__(self) -> str:
+        return "NOT_GIVEN"
+
+
+NOT_GIVEN: Final = NotGiven()
+"""Leave a field out of the body. See :class:`NotGiven`."""
 
 
 class Secret:
@@ -230,13 +256,8 @@ def retry_after_of(value: str | None) -> float | None:
     """Seconds from a Retry-After header, or None when it names no wait in seconds."""
     if value is None:
         return None
-    text = value.strip()
-    if text == "":
-        return None
-    try:
-        seconds = float(text)
-    except ValueError:
-        return None
+    # Number() as Node reads the header: "0x10" is 16, "1_0" is no number.
+    seconds = js_number(value)
     return seconds if 0 < seconds < float("inf") else None
 
 

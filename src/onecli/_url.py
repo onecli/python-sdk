@@ -27,6 +27,9 @@ _IPV4_PARTS = 4
 _IPV4_PART_MAX = 255
 _PORT_MAX = 65535
 _IPV6_GROUPS = 8
+# Path segments WHATWG reads as `.` and `..`, with a dot written as %2e too.
+_SINGLE_DOT = frozenset({".", "%2e"})
+_DOUBLE_DOT = frozenset({"..", ".%2e", "%2e.", "%2e%2e"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,7 +38,10 @@ class HttpUrl:
 
     ``raw`` is the text as given. ``host`` is as WHATWG writes it: an IPv6
     address keeps its brackets. ``port`` is None when the URL names none, or
-    names the scheme's own.
+    names the scheme's own. ``path`` has its ``.`` and ``..`` segments resolved,
+    as WHATWG's ``pathname``. ``has_userinfo``, ``has_query`` and
+    ``has_fragment`` are true when a user or password, a query or a fragment
+    is there and not empty (WHATWG's ``username``, ``search`` and ``hash``).
     """
 
     raw: str
@@ -182,6 +188,28 @@ def _split_authority(authority: str) -> tuple[bool, str, str | None]:
     return named_user, host, port if colon else None
 
 
+def _resolve_dots(raw_path: str) -> str:
+    """The path with its dot segments resolved, as WHATWG's path state does for http(s)."""
+    if raw_path == "":
+        return "/"
+    segments = raw_path[1:].split("/")
+    kept: list[str] = []
+    for index, segment in enumerate(segments):
+        last = index == len(segments) - 1
+        lowered = segment.lower()
+        if lowered in _DOUBLE_DOT:
+            if kept:
+                kept.pop()
+            if last:
+                kept.append("")
+        elif lowered in _SINGLE_DOT:
+            if last:
+                kept.append("")
+        else:
+            kept.append(segment)
+    return "/" + "/".join(kept)
+
+
 def parse_http_url(raw: str) -> HttpUrl | None:
     """Read an http or https URL. None when it is not a valid one."""
     scheme = scheme_of(raw)
@@ -208,14 +236,15 @@ def parse_http_url(raw: str) -> HttpUrl | None:
         port = int(port_text)
     if port == _DEFAULT_PORTS[scheme]:
         port = None
-    path = tail.split("?", 1)[0].split("#", 1)[0]
+    before_hash, _, fragment = tail.partition("#")
+    raw_path, _, query = before_hash.partition("?")
     return HttpUrl(
         raw=raw,
         scheme=scheme,
         host=host,
         port=port,
-        path=path or "/",
+        path=_resolve_dots(raw_path),
         has_userinfo=named_user,
-        has_query="?" in tail.split("#", 1)[0],
-        has_fragment="#" in tail,
+        has_query=query != "",
+        has_fragment=fragment != "",
     )

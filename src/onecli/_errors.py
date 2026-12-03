@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
+from onecli._js import JS_SPACE_CLASS
+
 if TYPE_CHECKING:
     from onecli.types import ApiErrorDetail
 
@@ -19,7 +21,9 @@ __all__ = ["OneCLIApiError", "OneCLIError", "OneCLIRequestError", "redact"]
 _SECRET_RE = re.compile(r"(?<![A-Za-z0-9])(?:a?oc|oat)_[A-Za-z0-9_-]{6,}")
 # A scheme starts after a character that is not an ASCII letter, digit or
 # underscore, as JavaScript's \b sees it.
-_URL_USERINFO_RE = re.compile(r"((?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9+.-]*://)[^\s/@]*@")
+_URL_USERINFO_RE = re.compile(
+    rf"((?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9+.-]*://)[^{JS_SPACE_CLASS}/@]*@"
+)
 
 
 def redact(text: str) -> str:
@@ -83,7 +87,7 @@ class OneCLIApiError(OneCLIRequestError):
     retry_after: float | None
     """Seconds to wait before trying again, from Retry-After."""
 
-    def __init__(  # noqa: PLR0913 - the server's error has these parts
+    def __init__(
         self,
         message: str,
         *,

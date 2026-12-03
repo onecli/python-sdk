@@ -79,11 +79,13 @@ ignore = [
     "ASYNC109", # a per-call timeout= is the SDK's API, as in node-sdk and httpx
     "D203",   # no blank line before a class docstring (D211)
     "D213",   # a multi-line summary starts on the first line (D212)
+    "PLR0913", # keyword-only options are the SDK's interface (node-sdk's options objects)
 ]
 
 [tool.ruff.lint.per-file-ignores]
 "src/onecli/types/_openapi.py" = ["D", "E501", "RUF001", "RUF002"]
-"src/onecli/_sync/**" = ["D"]
+# Made from _async: keeps the async shape (a `for` that yields, not `yield from`).
+"src/onecli/_sync/**" = ["D", "UP028"]
 "tests/**" = ["S101", "PLR2004", "D", "ANN401", "SLF001", "S105", "S106"]
 "scripts/**" = ["T201", "INP001", "ANN401"]  # scripts read untyped JSON
 

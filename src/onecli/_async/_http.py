@@ -84,7 +84,7 @@ class AsyncHttp:
     repr, vars or an error message.
     """
 
-    def __init__(  # noqa: PLR0913 - the transport's settings
+    def __init__(
         self,
         base_url: str,
         bearer: str,
@@ -101,7 +101,7 @@ class AsyncHttp:
         if on_response is not None and not callable(on_response):
             msg = "on_response must be callable."
             raise OneCLIError(msg)
-        # A client of the old httpx package, or a sync one, is a common slip.
+        # A client of the old httpx package, or one of the other kind, is a common slip.
         if http_client is not None and not isinstance(
             cast("object", http_client), httpx2.AsyncClient
         ):
@@ -140,7 +140,7 @@ class AsyncHttp:
             headers["Authorization"] = f"Bearer {self._bearer.reveal()}"
         return headers
 
-    async def json(  # noqa: PLR0913 - one call's parts
+    async def json(
         self,
         method: Method,
         path: str,
@@ -181,7 +181,7 @@ class AsyncHttp:
             error = not_json(url, status)
         raise error
 
-    async def _send(  # noqa: PLR0913 - one call's parts
+    async def _send(
         self,
         method: Method,
         path: str,

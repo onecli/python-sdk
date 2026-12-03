@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import Final
 
 from onecli._errors import OneCLIError
+from onecli._js import js_trim
 
 __all__ = [
     "DEFAULT_TTL_SECONDS",
@@ -88,7 +89,7 @@ def resolve_expiry(
     if no_expiry:
         return None
     if isinstance(expires_at, str):
-        if expires_at.strip() == "":
+        if js_trim(expires_at) == "":
             msg = "expires_at is empty."
             raise OneCLIError(msg)
         return expires_at
