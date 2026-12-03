@@ -10,7 +10,7 @@ __all__ = ["SDK_VERSION"]
 
 def _installed_version() -> str:
     try:
-        return version("onecli")
+        return version("onecli-sdk")
     except PackageNotFoundError:  # pragma: no cover - a source tree that is not installed
         return "0.0.0-dev"
 

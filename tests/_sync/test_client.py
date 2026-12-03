@@ -87,7 +87,7 @@ class TestTheClientHeader:
         owner().vaults.list()
         agent().status()
         owner().health()
-        assert version("onecli") == SDK_VERSION
+        assert version("onecli-sdk") == SDK_VERSION
         for call in calls:
             assert call.headers[CLIENT_HEADER.lower()] == f"python-sdk/{SDK_VERSION}"
 

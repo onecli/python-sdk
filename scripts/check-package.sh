@@ -15,7 +15,10 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 root=$PWD
-name=onecli
+# The PyPI name, and the import name. The file names write the PyPI name with _ for -.
+name=onecli-sdk
+module=onecli
+stem=${name//-/_}
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/onecli-check-package.XXXXXX")
 cleanup() {
@@ -47,8 +50,8 @@ oldest=$(sed -n 's/^requires-python = ">=\([0-9.]*\)"$/\1/p' pyproject.toml)
 
 # 1. Build, with nothing from tool.uv.sources, as a build from PyPI would be.
 quiet "uv build" uv build --no-sources --out-dir "$tmp/dist"
-sdist=$tmp/dist/$name-$version.tar.gz
-wheel=$tmp/dist/$name-$version-py3-none-any.whl
+sdist=$tmp/dist/$stem-$version.tar.gz
+wheel=$tmp/dist/$stem-$version-py3-none-any.whl
 [ -f "$sdist" ] || fail "uv build made no $(basename "$sdist")"
 [ -f "$wheel" ] || fail "uv build made no $(basename "$wheel")"
 # uv also writes a .gitignore there.
@@ -64,12 +67,12 @@ python=$tmp/venv/bin/python
 # 2. Each file holds the package's tracked files and its own metadata, nothing else.
 git ls-files src/onecli | sed 's|^src/||' | sort > "$tmp/tracked.txt"
 [ -s "$tmp/tracked.txt" ] || fail "git lists no file under src/onecli"
-"$python" - "$sdist" "$wheel" "$name" "$version" "$tmp/tracked.txt" << 'EOF'
+"$python" - "$sdist" "$wheel" "$stem" "$version" "$tmp/tracked.txt" << 'EOF'
 import sys
 import tarfile
 import zipfile
 
-sdist, wheel, name, version, tracked_list = sys.argv[1:]
+sdist, wheel, stem, version, tracked_list = sys.argv[1:]
 tracked = set(open(tracked_list, encoding="utf-8").read().split())
 
 
@@ -80,7 +83,7 @@ def check(kind, files, expected):
         sys.exit(f"check-package: the {kind} holds {extra or 'nothing extra'} and lacks {missing or 'nothing'}")
 
 
-top = f"{name}-{version}"
+top = f"{stem}-{version}"
 with tarfile.open(sdist) as archive:
     sdist_files = {m.name for m in archive.getmembers() if not m.isdir()}
 # uv_build writes the pyproject.toml it read as pyproject.toml.orig.
@@ -98,7 +101,7 @@ print(f"files: the sdist holds {len(sdist_files)} and the wheel {len(wheel_files
 EOF
 
 # 3. The wheel's metadata says what pyproject.toml says, and the README is its description.
-"$python" - "$wheel" "$name" "$version" "$oldest" "$root" << 'EOF'
+"$python" - "$wheel" "$name" "$stem" "$version" "$oldest" "$root" << 'EOF'
 import email.parser
 import email.policy
 import pathlib
@@ -106,10 +109,10 @@ import sys
 import tomllib
 import zipfile
 
-wheel, name, version, oldest, root = sys.argv[1:]
+wheel, name, stem, version, oldest, root = sys.argv[1:]
 with zipfile.ZipFile(wheel) as archive:
-    text = archive.read(f"{name}-{version}.dist-info/METADATA").decode()
-    tags = archive.read(f"{name}-{version}.dist-info/WHEEL").decode()
+    text = archive.read(f"{stem}-{version}.dist-info/METADATA").decode()
+    tags = archive.read(f"{stem}-{version}.dist-info/WHEEL").decode()
 meta = email.parser.Parser(policy=email.policy.compat32).parsestr(text)
 project = tomllib.loads((pathlib.Path(root) / "pyproject.toml").read_text(encoding="utf-8"))["project"]
 readme = (pathlib.Path(root) / "README.md").read_text(encoding="utf-8")
@@ -318,15 +321,15 @@ for at in $(printf '%s\n' "$oldest" "$here" | sort -u); do
 done
 
 # 7. Every public name has a known type (pydantic's own types aside).
-in_consumer pyright --verifytypes "$name" --ignoreexternal > "$tmp/step.log" 2>&1 || true
+in_consumer pyright --verifytypes "$module" --ignoreexternal > "$tmp/step.log" 2>&1 || true
 grep -qF "Package directory: \"$tmp/venv/" "$tmp/step.log" || {
   cat "$tmp/step.log" >&2
-  fail "pyright --verifytypes did not find $name in the virtualenv"
+  fail "pyright --verifytypes did not find $module in the virtualenv"
 }
 grep -qxF 'Type completeness score: 100%' "$tmp/step.log" || {
   cat "$tmp/step.log" >&2
-  fail "pyright --verifytypes $name finds public names with an unknown or ambiguous type"
+  fail "pyright --verifytypes $module finds public names with an unknown or ambiguous type"
 }
-echo "types: pyright --verifytypes $name: 100% known"
+echo "types: pyright --verifytypes $module: 100% known"
 
 echo "check-package: ok ($name $version, checked in $root)"
