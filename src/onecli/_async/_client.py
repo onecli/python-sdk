@@ -68,8 +68,9 @@ def _field(value: object, name: str) -> object:
     return cast("dict[str, object]", value).get(name) if isinstance(value, dict) else None
 
 
-def _first(*values: str | None) -> str | None:
-    return next((v for v in values if v is not None), None)
+def _setting(*values: str | None, default: str) -> str:
+    """The first value given, as node-sdk's ``??`` picks it: an empty string counts."""
+    return next((v for v in values if v is not None), default)
 
 
 class AsyncOneCLIAgent:
@@ -95,9 +96,9 @@ class AsyncOneCLIAgent:
         ``ONECLI_URL``, ``ONECLI_API_HOST``, then ``https://api.onecli.sh``.
         The other settings are the owner part's (see :class:`AsyncOneCLI`).
         """
-        given = _first(credential, _env("ONECLI_AGENT_CREDENTIAL")) or ""
+        given = _setting(credential, _env("ONECLI_AGENT_CREDENTIAL"), default="")
         assert_agent_credential(given)
-        base = _first(url, _env("ONECLI_URL"), _env("ONECLI_API_HOST")) or DEFAULT_URL
+        base = _setting(url, _env("ONECLI_URL"), _env("ONECLI_API_HOST"), default=DEFAULT_URL)
         self._http = AsyncHttp(
             base,
             given,
@@ -308,9 +309,9 @@ class AsyncOneCLI:
             http_client: An ``httpx2.AsyncClient`` of your own, for proxies or
                 certificates. It stays yours to close.
         """
-        given = _first(key, _env("ONECLI_API_KEY")) or ""
+        given = _setting(key, _env("ONECLI_API_KEY"), default="")
         assert_owner_key(given)
-        base = _first(url, _env("ONECLI_URL")) or DEFAULT_URL
+        base = _setting(url, _env("ONECLI_URL"), default=DEFAULT_URL)
         self._http = AsyncHttp(
             base,
             given,
@@ -371,7 +372,7 @@ class AsyncOneCLI:
         ``https://api.onecli.sh``.
         """
         assert_connect_token(connect_token)
-        base = _first(url, _env("ONECLI_URL"), _env("ONECLI_API_HOST")) or DEFAULT_URL
+        base = _setting(url, _env("ONECLI_URL"), _env("ONECLI_API_HOST"), default=DEFAULT_URL)
         http = AsyncHttp(
             base,
             connect_token,

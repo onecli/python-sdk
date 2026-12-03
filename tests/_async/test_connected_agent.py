@@ -176,7 +176,7 @@ class TestTheCredentialNeverShowsByAccident:
         assert shown.startswith("AsyncConnectedAgent(id='agt_1', name='box', vault_id='vlt_1'")
         assert "credential='[redacted]'" in shown
         assert "HTTPS_PROXY" not in shown
-        assert str(make()) == "ConnectedAgent(agt_1)"
+        assert str(make()) == "AsyncConnectedAgent(agt_1)"
 
     def test_is_not_a_plain_field_so_a_copy_cannot_carry_it(self) -> None:
         agent = make()

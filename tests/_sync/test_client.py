@@ -193,6 +193,21 @@ class TestTheWrongKeyFailsAtOnce:
         with pytest.raises(OneCLIError, match=message):
             OneCLI(key=KEY, url=url)
 
+    def test_an_empty_url_is_refused_not_read_as_left_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # As node-sdk's `url ?? ...`: only a url left out falls back.
+        monkeypatch.setenv("ONECLI_URL", URL)
+        calls = record(monkeypatch)
+        message = r"^The OneCLI url is not a valid URL\.$"
+        with pytest.raises(OneCLIError, match=message):
+            OneCLI(key=KEY, url="")
+        with pytest.raises(OneCLIError, match=message):
+            OneCLI.agent(credential=CRED, url="")
+        with pytest.raises(OneCLIError, match=message):
+            OneCLI.connect("oc_connect_abc", url="")
+        assert calls == []
+
     def test_keeps_a_url_with_a_path_and_drops_its_trailing_slashes(self) -> None:
         oc = OneCLI(key=KEY, url="https://api.test/base//")
         assert repr(oc) == "OneCLI(url='https://api.test/base')"

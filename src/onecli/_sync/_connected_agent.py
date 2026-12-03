@@ -178,7 +178,7 @@ class ConnectedAgent:
         )
 
     def __str__(self) -> str:
-        return f"ConnectedAgent({self.id})"
+        return f"{type(self).__name__}({self.id})"
 
     def __reduce__(self) -> NoReturn:
         msg = "A connected agent cannot be pickled: it holds a credential."
