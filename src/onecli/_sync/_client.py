@@ -7,10 +7,12 @@ import os
 import re
 from typing import TYPE_CHECKING, Final, NoReturn, Self, cast
 
+from onecli._agent_env import DEFAULT_AGENT_HOME, check_home
 from onecli._errors import OneCLIApiError, OneCLIError
 from onecli._js import JS_SPACE_CLASS, js_length, js_trim
 from onecli._keys import assert_agent_credential, assert_connect_token, assert_owner_key
 from onecli._retry import DEFAULT_MAX_RETRIES
+from onecli._sandbox_agent import SandboxAgent
 from onecli._sync._http import Http
 from onecli._sync._resources import (
     Activities,
@@ -23,8 +25,17 @@ from onecli._sync._resources import (
     create_agent,
     paginate,
 )
+from onecli._sync._signup import AgentSignup, start_signup
 from onecli._url import parse_http_url
-from onecli._wire import DEFAULT_TIMEOUT, DEFAULT_URL, ResponseHook, decode, form_query, seg
+from onecli._wire import (
+    DEFAULT_TIMEOUT,
+    DEFAULT_URL,
+    ResponseHook,
+    Secret,
+    decode,
+    form_query,
+    seg,
+)
 from onecli.types import (
     AgentCheck,
     AgentCheckUnknown,
@@ -108,11 +119,46 @@ class OneCLIAgent:
             on_response=on_response,
             http_client=http_client,
         )
+        self._credential = Secret(given)
 
     def status(self, *, timeout: float | None = None, max_retries: int | None = None) -> AgentSelf:
         """Which agent this is, its vault, and where its gateway is (``onecli status``)."""
         data = self._http.json("GET", "/v2/agents/me", timeout=timeout, max_retries=max_retries)
         return decode(AgentSelf, data)
+
+    def sandbox(
+        self,
+        *,
+        home: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> SandboxAgent:
+        """This agent, ready for a sandbox: ``env``, ``setup_command`` and ``allow_hosts``.
+
+        The same as ``agents.create`` gives a new agent, ``base_url`` too, for a
+        credential you already hold: from a sign-up, or stored earlier. One call
+        (``GET /v2/agents/me``), and everything the server sent is checked
+        before it answers. ``home`` is the folder in the sandbox for the
+        certificate files, default ``/tmp/onecli``.
+        """
+        sandbox_home = check_home(DEFAULT_AGENT_HOME if home is None else home)
+        me = self.status(timeout=timeout, max_retries=max_retries)
+        agent = SandboxAgent(
+            agent_id=getattr(me, "id", ""),
+            name=getattr(me, "name", ""),
+            vault_id=getattr(getattr(me, "vault", None), "id", ""),
+            runtime=getattr(me, "runtime", None),
+            provider=getattr(me, "provider", None),
+            expires_at=getattr(me, "expires_at", None),
+            gateway=getattr(me, "gateway", None),
+            credential=self._credential.reveal(),
+            api_url=self._http.base_url,
+            home=sandbox_home,
+        )
+        # The credential is yours already, so nothing is lost by checking now:
+        # a bad answer fails here, not when the sandbox starts.
+        _ = agent.env
+        return agent
 
     def items(
         self,
@@ -395,6 +441,46 @@ class OneCLI:
             )
         finally:
             http.close()
+
+    @staticmethod
+    def sign_up(
+        *,
+        name: str | None = None,
+        runtime: AgentRuntime | None = None,
+        kind: str | None = None,
+        home: str | None = None,
+        url: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+        on_response: ResponseHook | None = None,
+        http_client: httpx2.Client | None = None,
+    ) -> AgentSignup:
+        """Start an agent sign-up, with no key, as ``onecli connect`` with no token does.
+
+        Show your person ``verification_url`` and ``user_code``. They sign in,
+        type the code, pick a vault and approve, and ``wait()`` answers the
+        agent with its credential, once. Nothing here decides what the agent
+        may use: the person picks the vault. ``home`` is the folder in the
+        sandbox for the certificate files, default ``/tmp/onecli``. ``url``
+        falls back to ``ONECLI_URL``, ``ONECLI_API_HOST``, then
+        ``https://api.onecli.sh``.
+
+        Sent once, or again only when the server was too busy to start it
+        (429): a second try could start a second sign-up.
+        """
+        sandbox_home = check_home(DEFAULT_AGENT_HOME if home is None else home)
+        base = _setting(url, _env("ONECLI_URL"), _env("ONECLI_API_HOST"), default=DEFAULT_URL)
+        return start_signup(
+            name=name,
+            runtime=runtime,
+            kind=kind,
+            home=sandbox_home,
+            base_url=base,
+            timeout=DEFAULT_TIMEOUT if timeout is None else timeout,
+            max_retries=DEFAULT_MAX_RETRIES if max_retries is None else max_retries,
+            on_response=on_response,
+            http_client=http_client,
+        )
 
     def health(self, *, timeout: float | None = None, max_retries: int | None = None) -> Health:
         """Whether the API is up, and its version. Needs no key."""

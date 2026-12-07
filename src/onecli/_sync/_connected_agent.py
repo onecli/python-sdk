@@ -5,25 +5,23 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NoReturn, Self
 
-from onecli._agent_env import SETUP_COMMAND, allow_hosts_for, build_agent_env, gateway_base_url
 from onecli._errors import OneCLIApiError
+from onecli._sandbox_agent import SandboxAgent
 from onecli._sync._io import Lock, shielded
-from onecli._wire import Secret
-from onecli.types import AgentGateway
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from types import TracebackType
 
-    from onecli.types import AgentRuntime, CreatedAgent
+    from onecli.types import CreatedAgent
 
 __all__ = ["ConnectedAgent"]
 
 _NOT_FOUND = 404
 
 
-class ConnectedAgent:
-    """A new agent with its credential.
+class ConnectedAgent(SandboxAgent):
+    """A new agent with its credential, and the one call that ends it.
 
     The credential is shown once, here. It never shows in ``repr()``, ``str()``
     or ``vars()``: read ``credential`` or ``env`` to hand it to the sandbox, and
@@ -31,15 +29,8 @@ class ConnectedAgent:
     the work is done.
     """
 
-    id: str
-    name: str
-    vault_id: str
-    runtime: AgentRuntime | str | None
-    provider: str | None
     kind: str | None
     created_at: str
-    expires_at: str | None
-    """When the credential stops by itself. None: only when the agent is disconnected."""
 
     def __init__(
         self,
@@ -49,87 +40,25 @@ class ConnectedAgent:
         home: str,
         disconnect: Callable[[str], None],
     ) -> None:
-        self.id = getattr(created, "id", "")
-        self.name = getattr(created, "name", "")
-        self.vault_id = getattr(created, "vault_id", "")
-        self.runtime = getattr(created, "runtime", None)
-        self.provider = getattr(created, "provider", None)
+        # Read with defaults: an answer read loosely can lack a field. An answer
+        # with no gateway still makes an agent that can be disconnected.
+        super().__init__(
+            agent_id=getattr(created, "id", ""),
+            name=getattr(created, "name", ""),
+            vault_id=getattr(created, "vault_id", ""),
+            runtime=getattr(created, "runtime", None),
+            provider=getattr(created, "provider", None),
+            expires_at=getattr(created, "expires_at", None),
+            gateway=getattr(created, "gateway", None),
+            credential=getattr(created, "credential", ""),
+            api_url=api_url,
+            home=home,
+        )
         self.kind = getattr(created, "kind", None)
         self.created_at = getattr(created, "created_at", "")
-        self.expires_at = getattr(created, "expires_at", None)
-        # A copy no one else holds. An answer with no gateway makes an empty one
-        # here, so the agent can still be disconnected: `env` then says why.
-        gateway = getattr(created, "gateway", None)
-        self._gateway = (
-            gateway.model_copy(deep=True)
-            if isinstance(gateway, AgentGateway)
-            else AgentGateway.model_construct()
-        )
-        self._credential = Secret(getattr(created, "credential", ""))
-        self._api_url = api_url
-        self._home = home
         self._disconnect = disconnect
         self._disconnected = False
         self._lock = Lock()
-
-    @property
-    def gateway(self) -> AgentGateway:
-        """Where the sandbox sends its calls. A copy: changing it changes nothing here."""
-        return self._gateway.model_copy(deep=True)
-
-    @property
-    def credential(self) -> str:
-        """The agent's credential (``oc_agent_...``). Do not log it.
-
-        The server never shows it again: this is the one place to read it.
-        """
-        return self._credential.reveal()
-
-    @property
-    def env(self) -> dict[str, str]:
-        """The environment for the sandbox.
-
-        The proxy settings, where the certificate files will be, and the
-        credential. Pass it when you create the sandbox, then run
-        ``setup_command`` once. Do not log it. A new copy each time: the
-        credential is never kept in it on the agent, so ``vars()`` cannot show it.
-        """
-        return build_agent_env(
-            credential=self._credential.reveal(),
-            agent_id=self.id,
-            vault_id=self.vault_id,
-            gateway=self._gateway,
-            api_url=self._api_url,
-            home=self._home,
-        )
-
-    @property
-    def setup_command(self) -> str:
-        """One shell line to run once in the sandbox, after it started with ``env``.
-
-        It writes the certificate files. It holds no secret, and running it
-        twice is safe. Until it has run, every HTTPS call in the sandbox fails
-        with a certificate error. For a call that takes a list of arguments:
-        ``["sh", "-c", agent.setup_command]``.
-        """
-        return SETUP_COMMAND
-
-    @property
-    def allow_hosts(self) -> list[str]:
-        """The hosts the sandbox must reach: the gateway and the API.
-
-        Enough for an egress allow list.
-        """
-        return allow_hosts_for(self._api_url, self._gateway)
-
-    def base_url(self, host: str) -> str:
-        """A base URL on the gateway for one API's host, for a client that cannot use a proxy.
-
-        ``agent.base_url("api.example.com")``. The client must send the agent's
-        credential as ``Authorization: Bearer``. It needs no certificate and no
-        setup command, and ``env`` lets a call to it skip the proxy.
-        """
-        return gateway_base_url(self._gateway, host)
 
     def disconnect(self) -> None:
         """Disconnect the agent. Its credential stops working within 60 seconds at most.
@@ -176,9 +105,6 @@ class ConnectedAgent:
             f"created_at={self.created_at!r}, expires_at={self.expires_at!r}, "
             f"gateway={self._gateway!r}, credential='[redacted]')"
         )
-
-    def __str__(self) -> str:
-        return f"{type(self).__name__}({self.id})"
 
     def __reduce__(self) -> NoReturn:
         msg = "A connected agent cannot be pickled: it holds a credential."

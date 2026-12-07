@@ -41,9 +41,11 @@ The SDK has an **owner part** and an **agent part**. The key you hold picks the 
 | Part | Made with | Key | Can |
 | --- | --- | --- | --- |
 | Owner | `OneCLI(key=...)` | a managing key (`oc_key_...`) | manage vaults, items, agents and approvals |
-| Agent | `OneCLI.agent()` | the agent's credential (`oc_agent_...`) | see its own vault's items, check a call, ask for an item |
+| Agent | `OneCLI.agent()` | the agent's credential (`oc_agent_...`) | see its own vault's items, check a call, ask for an item, set up a sandbox |
 
 A key of the wrong kind raises at once, before any network call, and the message names the right part. The server checks every call anyway: an agent credential never reaches an owner call.
+
+No key at all? [`OneCLI.sign_up()`](#an-agent-that-signs-up-with-no-key) asks a person to connect your agent, and they pick its vault.
 
 ## Owner part
 
@@ -179,6 +181,48 @@ These show in the dashboard and in the activity list. None of them decides what 
 - The client must be able to send `Authorization: Bearer`. One that can only send its key in another header, such as `x-api-key`, cannot use this.
 - A host with no item in the agent's vault answers 403. The body's error is `credential_not_found`, with a `secret_url` for adding the item, and `parse_gateway_error(body)` reads it. The `X-OneCLI-Decision` header says `no_credential`.
 
+## An agent that signs up, with no key
+
+Your code holds no managing key here. It asks to be connected, and a person approves it in the dashboard and picks the vault. It is what `onecli connect` does with no token.
+
+```python
+from onecli import OneCLI
+
+signup = OneCLI.sign_up(name="research-bot", runtime="linux", kind="claude")
+print(f"Open {signup.verification_url} and type {signup.user_code}")
+
+agent = signup.wait()  # polls until your person decides
+save_credential(agent.credential)  # shown once: keep it now, somewhere safe
+
+sandbox = Sandbox.create(env=agent.env, allowed_hosts=agent.allow_hosts)
+sandbox.exec(agent.setup_command)
+```
+
+- Your person opens `verification_url`, signs in, types `user_code`, picks a vault and approves. What the agent may use is their choice.
+- A sign-up lasts 15 minutes (`expires_at`). `wait()` polls every `interval` seconds, as the server asks, slows down when the server says so, and stops by itself after the sign-up ends.
+- `wait()` raises `OneCLIApiError` with `code` `access_denied` when your person says no, and `expired_token` when the sign-up is over: start a new one. After any other error, call `wait()` again. With `AsyncOneCLI`, `await AsyncOneCLI.sign_up(...)` and `await signup.wait()`, and cancel the task to stop waiting.
+- The answer is a `SandboxAgent`: `env`, `setup_command`, `allow_hosts`, `base_url(host)` and `credential`, as [above](#an-agent-for-a-sandbox). It has no `disconnect()`: your person disconnects it in the dashboard, or a managing key does with `agents.disconnect(agent.id)`.
+- `sign_up` is sent once, and again only when the server was too busy to start it (429): a second try could start a second sign-up. The server limits how many sign-ups one address can start, and its 429 says when to try again.
+- Neither `repr()`, `str()`, `vars()` nor a pickle shows the poll token of a sign-up or the credential of the agent.
+- Two `wait()` calls at once make one poll: the second waits for the first. After a failure it tries again itself, as the agent's `disconnect()` does. The Node SDK's second call shares the first one's failure.
+- Next time, start from the saved credential, as below.
+
+## A credential you already hold
+
+For an agent credential you have already, from a sign-up, `agents.create` or `onecli connect`:
+
+```python
+with OneCLI.agent(credential=saved_credential) as me:
+    agent = me.sandbox()
+
+sandbox = Sandbox.create(env=agent.env, allowed_hosts=agent.allow_hosts)
+sandbox.exec(agent.setup_command)
+```
+
+- One call, `GET /v2/agents/me`. Everything the server sent is checked before `sandbox()` answers, so a bad answer fails here and not when the sandbox starts.
+- The answer is a `SandboxAgent`, the same as `wait()` gives. For the certificate files in another folder, pass `sandbox(home="/an/absolute/path")`.
+- An agent that has ended (disconnected, or its lifetime ran out) fails with 401 `unauthenticated`. Make a new one or sign up again.
+
 ## Owner calls
 
 Ids, and the one value a call is about (a key's new value, a version), come first. Every other argument is keyword-only.
@@ -260,9 +304,11 @@ with OneCLI.agent() as me:
 
     ask = me.request("github")  # onecli request
     print(ask.message, ask.url)  # a link for the agent's person: GitHub's connect step in the vault
+
+    settings = me.sandbox()  # env, setup_command and allow_hosts, for a sandbox you start
 ```
 
-The agent part has these four calls and nothing else. It sees the items of its own vault, never a value. `AsyncOneCLI.agent()` gives the same with `await`.
+The agent part has these five calls and nothing else. It sees the items of its own vault, never a value. `AsyncOneCLI.agent()` gives the same with `await`. `sandbox()` is described in [A credential you already hold](#a-credential-you-already-hold).
 
 ## Environment variables
 
@@ -271,7 +317,7 @@ The agent part has these four calls and nothing else. It sees the items of its o
 | `ONECLI_API_KEY` | owner part, when `key` is not given |
 | `ONECLI_AGENT_CREDENTIAL` | agent part, when `credential` is not given |
 | `ONECLI_URL` | both (default `https://api.onecli.sh`) |
-| `ONECLI_API_HOST` | agent part and `OneCLI.connect`, when `url` and `ONECLI_URL` are not given |
+| `ONECLI_API_HOST` | agent part, `OneCLI.connect` and `OneCLI.sign_up`, when `url` and `ONECLI_URL` are not given |
 
 A setting given as an argument wins, an empty string too, as in the Node SDK. An empty environment variable counts as not set.
 

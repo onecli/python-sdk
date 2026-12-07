@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import httpx2
 
 import onecli._async._http
+import onecli._async._io
 from tests.stubs import Answer, RecordedCall, ok, transport
 
 if TYPE_CHECKING:
@@ -55,3 +56,10 @@ class FakeClock:
 
     def random(self) -> float:
         return 0.5
+
+
+def fake_clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
+    """Make the clocks the SDK reads at call time (a sign-up's) a fake one, and return it."""
+    clock = FakeClock()
+    monkeypatch.setattr(onecli._async._io, "REAL_CLOCK", clock)
+    return clock

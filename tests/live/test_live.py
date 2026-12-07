@@ -29,7 +29,7 @@ import httpx2
 import pytest
 from pydantic_core import to_jsonable_python
 
-from onecli import ConnectedAgent, OneCLI, OneCLIApiError, OneCLIError
+from onecli import ConnectedAgent, OneCLI, OneCLIApiError, OneCLIError, SandboxAgent
 from onecli.types import HeaderInjection, Item, Vault
 
 if TYPE_CHECKING:
@@ -230,6 +230,21 @@ def test_an_agent_for_a_sandbox_has_everything_the_sandbox_needs(
     # The setup command gives the script these two, so the files land where the environment points.
     assert "ONECLI_HOME" in script
     assert "ONECLI_PROFILE" in script
+
+
+def test_a_credential_you_hold_gives_the_same_sandbox_settings(made: Made) -> None:
+    sandbox_agent = made.sandbox_agent
+    assert sandbox_agent is not None, "setup failed"
+    with OneCLI.agent(credential=sandbox_agent.credential, url=URL) as me:
+        held = me.sandbox()
+    assert isinstance(held, SandboxAgent)
+    assert not isinstance(held, ConnectedAgent)
+    assert (held.id, held.vault_id) == (sandbox_agent.id, sandbox_agent.vault_id)
+    assert held.env == sandbox_agent.env
+    assert held.allow_hosts == sandbox_agent.allow_hosts
+    assert held.setup_command == sandbox_agent.setup_command
+    assert held.base_url("httpbin.org") == sandbox_agent.base_url("httpbin.org")
+    assert sandbox_agent.credential not in repr(held)
 
 
 def test_the_gateway_takes_the_address_form_with_the_credential_and_refuses_it_without(

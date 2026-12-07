@@ -19,13 +19,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, assert_type
 
-from onecli import AsyncConnectedAgent
+from onecli import AsyncAgentSignup, AsyncConnectedAgent, AsyncOneCLI, SandboxAgent
 from onecli.types import Item, KeptAgent, Page, Vault
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from onecli import AsyncOneCLI
+    from onecli import AsyncOneCLIAgent
 
 
 async def shapes(onecli: AsyncOneCLI) -> None:
@@ -98,3 +98,24 @@ async def sandbox_members(agent: AsyncConnectedAgent) -> None:
     async with agent as held:
         assert_type(held, AsyncConnectedAgent)
     del base_url, disconnect
+
+
+async def sign_up_and_sandbox(me: AsyncOneCLIAgent) -> None:
+    """A sign-up and a credential you hold answer the same kind of agent."""
+    signup = await AsyncOneCLI.sign_up(name="bot", runtime="linux", kind="rakazo", home="/tmp/x")
+    assert_type(signup, AsyncAgentSignup)
+    assert_type(signup.user_code, str)
+    assert_type(signup.interval, int)
+    assert_type(await signup.wait(), SandboxAgent)
+    assert_type(await me.sandbox(home="/tmp/x", timeout=5, max_retries=1), SandboxAgent)
+    # The person who approves picks the vault, not the sign-up.
+    await AsyncOneCLI.sign_up(vault_id="v1")  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
+    # A sign-up takes no credential: it is how an agent gets one.
+    await AsyncOneCLI.sign_up(credential="x")  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
+    # runtime is one of the four the server knows.
+    await AsyncOneCLI.sign_up(runtime="plan9")  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-argument-type]
+    # Options are never positional.
+    await AsyncOneCLI.sign_up("bot")  # pyright: ignore[reportCallIssue]  # ty: ignore[too-many-positional-arguments]
+    # The agent agents.create answers is one too, that can also disconnect.
+    connected: SandboxAgent = await AsyncOneCLI(key="k").agents.create(vault_id="v1")
+    del connected

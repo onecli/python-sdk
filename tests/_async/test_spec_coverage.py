@@ -19,7 +19,7 @@ from pydantic import BaseModel
 
 from onecli import AsyncOneCLI, AsyncOneCLIAgent
 from onecli.types import NetworkTarget
-from tests._async.recording import record
+from tests._async.recording import fake_clock, record
 from tests.stubs import RecordedCall, json_answer
 
 if TYPE_CHECKING:
@@ -36,14 +36,29 @@ KEY = "_".join(["oc", "key", "speccoverage0123456789"])
 CRED = "_".join(["oc", "agent", "speccoverage0123456789"])
 CONNECT = "_".join(["oc", "connect", "speccoverage0123456789"])
 
-# One body that every SDK method can read: a page, an agent's own vault, the app's address.
+# One body that every SDK method can read: a page, an agent with its own vault and
+# gateway, the app's address.
 BODY: dict[str, object] = {
     "data": [],
     "nextCursor": None,
     "truncated": False,
+    "id": "a1",
+    "name": "box",
     "vault": {"id": "v1", "name": "Prod"},
+    "gateway": {"address": "gateway.test:443", "scheme": "https"},
     "origins": {"external": "https://app.test"},
 }
+
+# A started sign-up, and the agent its poll collects.
+STARTED: dict[str, object] = {
+    "id": "s1",
+    "userCode": "BCDF-GHJK",
+    "verificationUrl": "https://app.test/connect",
+    "pollToken": "_".join(["oc", "poll", "speccoverage0123456789"]),
+    "expiresAt": "2099-01-01T00:00:00.000Z",
+    "interval": 5,
+}
+COLLECTED: dict[str, object] = {**BODY, "vaultId": "v1", "credential": CRED}
 
 # The answer to a search for the vault named Prod, which vaults.get_by_name needs.
 FOUND: dict[str, object] = {"data": [{"id": "v1", "name": "Prod"}], "nextCursor": None}
@@ -121,6 +136,7 @@ OWNER_CALLS: dict[str, Callable[[AsyncOneCLI], Awaitable[object]]] = {
 # Every public method of the agent part.
 AGENT_CALLS: dict[str, Callable[[AsyncOneCLIAgent], Awaitable[object]]] = {
     "status": lambda me: me.status(),
+    "sandbox": lambda me: me.sandbox(home="/tmp/box"),
     "items": lambda me: me.items(limit=5, cursor="c1"),
     "iterate_items": lambda me: drain(me.iterate_items()),
     "check": lambda me: me.check("GET", "https://api.example.com/x"),
@@ -128,19 +144,13 @@ AGENT_CALLS: dict[str, Callable[[AsyncOneCLIAgent], Awaitable[object]]] = {
 }
 
 # Not walked, as node-sdk's toJSON and v1 are not: aclose makes no call, agent
-# makes the agent part (walked by itself), and connect is the one static call,
-# made by itself below.
-NOT_WALKED = frozenset({"aclose", "agent", "connect"})
+# makes the agent part (walked by itself), and connect and sign_up are the static
+# calls, made by themselves below.
+NOT_WALKED = frozenset({"aclose", "agent", "connect", "sign_up"})
 
 # The operations of the spec that the SDK does not call, each with the reason.
 # The reasons come from what the spec says about the operation.
 NOT_COVERED: dict[str, str] = {
-    "POST /v2/agent-signups": (
-        "agent sign-up: an agent with no credential starts it. No SDK call yet."
-    ),
-    "POST /v2/agent-signups/{id}/token": (
-        "agent sign-up: the poll of the agent that started it. No SDK call yet."
-    ),
     "POST /v2/agent-signups/verify": (
         "agent sign-up: a signed-in person looks the code up in the dashboard."
     ),
@@ -325,18 +335,27 @@ SPEC_KEYS = [o.key for o in OPERATIONS]
 
 
 def answer(call: RecordedCall) -> httpx2.Response:
-    found = call.path == "/v2/vaults" and call.query.get("q") == "Prod"
-    return json_answer(200, FOUND if found else BODY)
+    if call.path == "/v2/vaults" and call.query.get("q") == "Prod":
+        return json_answer(200, FOUND)
+    if call.path == "/v2/agent-signups":
+        return json_answer(201, STARTED)
+    if call.path == "/v2/agent-signups/s1/token":
+        return json_answer(200, COLLECTED)
+    return json_answer(200, BODY)
 
 
 @pytest.fixture
 async def calls(monkeypatch: pytest.MonkeyPatch) -> list[RecordedCall]:
     recorded = record(monkeypatch, answer)
+    fake_clock(monkeypatch)
     oc = owner()
     for call in OWNER_CALLS.values():
         await call(oc)
-    # The one static call: an agent connects with a vault's connect token.
+    # The static calls: an agent connects with a vault's connect token, and an
+    # agent with no credential signs up and is approved.
     await AsyncOneCLI.connect(CONNECT, name="box", url=URL)
+    signup = await AsyncOneCLI.sign_up(name="box", runtime="linux", kind="claude", url=URL)
+    await signup.wait()
     me = agent()
     for call in AGENT_CALLS.values():
         await call(me)
@@ -347,7 +366,7 @@ async def test_calls_every_public_method_of_both_parts(calls: list[RecordedCall]
     assert sorted(OWNER_CALLS) == method_names(owner())
     assert sorted(AGENT_CALLS) == method_names(agent())
     # One call or more for each method.
-    assert len(calls) >= len(OWNER_CALLS) + len(AGENT_CALLS) + 1
+    assert len(calls) >= len(OWNER_CALLS) + len(AGENT_CALLS) + 3
 
 
 async def test_sends_every_v2_call_to_an_operation_of_the_spec(
