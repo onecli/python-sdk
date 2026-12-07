@@ -102,7 +102,7 @@ async def sandbox_members(agent: AsyncConnectedAgent) -> None:
 
 async def sign_up_and_sandbox(me: AsyncOneCLIAgent) -> None:
     """A sign-up and a credential you hold answer the same kind of agent."""
-    signup = await AsyncOneCLI.sign_up(name="bot", runtime="linux", kind="rakazo", home="/tmp/x")
+    signup = await AsyncOneCLI.sign_up(name="bot", runtime="linux", kind="claude", home="/tmp/x")
     assert_type(signup, AsyncAgentSignup)
     assert_type(signup.user_code, str)
     assert_type(signup.interval, int)

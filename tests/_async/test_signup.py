@@ -56,7 +56,7 @@ COLLECTED: dict[str, object] = {
     "vaultId": "vlt_1",
     "runtime": "linux",
     "provider": None,
-    "kind": "rakazo",
+    "kind": "claude",
     "createdAt": "2026-12-07T12:00:00.000Z",
     "expiresAt": None,
     "gateway": {"address": "gw.test:443", "scheme": "https"},
@@ -78,7 +78,7 @@ def lines(calls: list[RecordedCall]) -> list[str]:
 
 async def sign_up(*, max_retries: int | None = None) -> AsyncAgentSignup:
     return await AsyncOneCLI.sign_up(
-        name="research-bot", runtime="linux", kind="rakazo", url=URL, max_retries=max_retries
+        name="research-bot", runtime="linux", kind="claude", url=URL, max_retries=max_retries
     )
 
 
@@ -139,7 +139,7 @@ class TestSignUp:
         assert signup.verification_url == "https://app.test/connect"
         assert signup.interval == 5
         assert lines(calls) == ["POST /v2/agent-signups"]
-        assert calls[0].body == {"name": "research-bot", "runtime": "linux", "kind": "rakazo"}
+        assert calls[0].body == {"name": "research-bot", "runtime": "linux", "kind": "claude"}
         assert "authorization" not in calls[0].headers
         # The server refuses a key on this call.
         assert "idempotency-key" not in calls[0].headers

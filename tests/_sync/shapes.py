@@ -101,7 +101,7 @@ def sandbox_members(agent: ConnectedAgent) -> None:
 
 def sign_up_and_sandbox(me: OneCLIAgent) -> None:
     """A sign-up and a credential you hold answer the same kind of agent."""
-    signup = OneCLI.sign_up(name="bot", runtime="linux", kind="rakazo", home="/tmp/x")
+    signup = OneCLI.sign_up(name="bot", runtime="linux", kind="claude", home="/tmp/x")
     assert_type(signup, AgentSignup)
     assert_type(signup.user_code, str)
     assert_type(signup.interval, int)
