@@ -15,11 +15,13 @@ import time
 from typing import TYPE_CHECKING
 
 import anyio
+import anyio.lowlevel
 import httpx2
 import pytest
 
-from onecli import AsyncOneCLI, OneCLIError
-from tests._async.recording import record
+import onecli._async._io
+from onecli import AsyncOneCLI, OneCLIError, SandboxAgent
+from tests._async.recording import FakeClock, record
 from tests.stubs import RecordedCall, call_of, json_answer, v2_error
 
 if TYPE_CHECKING:
@@ -236,3 +238,54 @@ class TestLeavingAnAgentsBlock:
                 raise RuntimeError(msg)
         assert isinstance(caught.value.__context__, RuntimeError)
         assert str(caught.value.__context__) == msg
+
+
+SIGNUP_STARTED = {
+    "id": "sgn_1",
+    "userCode": "BCDF-GHJK",
+    "verificationUrl": "https://app.test/connect",
+    "pollToken": "_".join(["oc", "poll", "canceltest0123456789"]),
+    "expiresAt": "2099-01-01T00:00:00.000Z",
+    "interval": 5,
+}
+
+
+class QuickClock(FakeClock):
+    """A fake clock whose waits can still be cancelled: each one is a checkpoint."""
+
+    async def sleep(self, ms: float) -> None:
+        await anyio.lowlevel.checkpoint()
+        await super().sleep(ms)
+
+
+class TestCancellingASignUpWait:
+    async def test_stops_at_once_during_the_wait_between_polls(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = record(monkeypatch, lambda _: json_answer(201, SIGNUP_STARTED))
+        signup = await AsyncOneCLI.sign_up(url=URL)
+        began = time.monotonic()
+        with anyio.move_on_after(0.05) as scope:
+            await signup.wait()
+        assert scope.cancelled_caught
+        # The first poll waits the interval, 5 seconds.
+        assert time.monotonic() - began < 2
+        assert [call.path for call in calls] == ["/v2/agent-signups"]
+
+    async def test_stops_during_a_poll_and_can_wait_again(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(onecli._async._io, "REAL_CLOCK", QuickClock())
+        collected = {**CREATED, "runtime": "linux", "provider": None, "kind": None}
+        stalls = Stalls(json_answer(201, SIGNUP_STARTED), None, json_answer(200, collected))
+        client = httpx2.AsyncClient(transport=stalls)
+        signup = await AsyncOneCLI.sign_up(url=URL, http_client=client)
+        assert await stopped_once_started(stalls.started, signup.wait)
+        agent = await signup.wait()
+        assert isinstance(agent, SandboxAgent)
+        assert [call.path for call in stalls.calls] == [
+            "/v2/agent-signups",
+            "/v2/agent-signups/sgn_1/token",
+            "/v2/agent-signups/sgn_1/token",
+        ]
+        await client.aclose()

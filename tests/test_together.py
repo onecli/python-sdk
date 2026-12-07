@@ -1,7 +1,7 @@
-"""Two disconnects of one agent at the same moment.
+"""Two disconnects of one agent, or two waits of one sign-up, at the same moment.
 
-The port of node-sdk's "called twice sends one call", which runs two
-disconnects at once with ``Promise.all``. Tasks and threads overlap in
+The port of node-sdk's "called twice sends one call" and "shares one poll
+between two waits", which run two calls at once with ``Promise.all``. Tasks and threads overlap in
 different ways, so both clients are tested here by hand and no sync copy is
 made. Each test holds the first call open until the second caller is waiting
 on the agent's lock, so the two always overlap.
@@ -17,13 +17,19 @@ import threading
 from typing import TYPE_CHECKING, Self
 
 import anyio
+import httpx2
 import pytest
 
 import onecli._async._connected_agent
+import onecli._async._signup
 import onecli._sync._connected_agent
-from onecli import AsyncConnectedAgent, ConnectedAgent, OneCLIApiError
+import onecli._sync._signup
+from onecli import AsyncConnectedAgent, AsyncOneCLI, ConnectedAgent, OneCLI, OneCLIApiError
 from onecli._wire import decode
 from onecli.types import CreatedAgent
+from tests._async import recording as async_recording
+from tests._sync import recording as sync_recording
+from tests.stubs import json_answer
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -41,6 +47,17 @@ CREATED = {
 }
 # Long enough never to end a passing test, short enough to end a broken one.
 PATIENCE = 5.0
+
+URL = "https://api.test"
+STARTED = {
+    "id": "sgn_1",
+    "userCode": "BCDF-GHJK",
+    "verificationUrl": "https://app.test/connect",
+    "pollToken": "_".join(["oc", "poll", "together0123456789"]),
+    "expiresAt": "2099-01-01T00:00:00.000Z",
+    "interval": 5,
+}
+COLLECTED = {**CREATED, "runtime": "linux", "provider": None, "kind": None}
 
 
 def unavailable() -> OneCLIApiError:
@@ -235,3 +252,74 @@ def run_together(*calls: Callable[[], None]) -> None:
         assert not thread.is_alive()
     if errors:
         raise errors[0]
+
+
+class AsyncSignUpAnswers(httpx2.AsyncBaseTransport):
+    """Starts a sign-up, then holds each poll until a second waiter waits on the lock."""
+
+    def __init__(self, lock: WatchedAsyncLock) -> None:
+        self.polls = 0
+        self._lock = lock
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/v2/agent-signups":
+            return json_answer(201, STARTED)
+        self.polls += 1
+        with anyio.fail_after(PATIENCE):
+            await self._lock.waiting.wait()
+        return json_answer(200, COLLECTED)
+
+
+class SignUpAnswers(httpx2.BaseTransport):
+    """The sync twin of AsyncSignUpAnswers, for threads."""
+
+    def __init__(self, lock: WatchedLock) -> None:
+        self.polls = 0
+        self._lock = lock
+
+    def handle_request(self, request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/v2/agent-signups":
+            return json_answer(201, STARTED)
+        self.polls += 1
+        assert self._lock.waiting.wait(PATIENCE)
+        return json_answer(200, COLLECTED)
+
+
+class TestTwoWaitsOfOneSignUp:
+    """The second waiter waits for the first, then answers its agent with no call."""
+
+    @pytest.mark.anyio
+    async def test_in_two_tasks_make_one_poll(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        lock = WatchedAsyncLock()
+        monkeypatch.setattr(onecli._async._signup, "Lock", lambda: lock)
+        async_recording.fake_clock(monkeypatch)
+        answers = AsyncSignUpAnswers(lock)
+        client = httpx2.AsyncClient(transport=answers)
+        signup = await AsyncOneCLI.sign_up(url=URL, http_client=client)
+        agents: list[object] = []
+
+        async def wait() -> None:
+            agents.append(await signup.wait())
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(wait)
+            group.start_soon(wait)
+        assert answers.polls == 1
+        assert agents[0] is agents[1]
+        await client.aclose()
+
+    def test_in_two_threads_make_one_poll(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        lock = WatchedLock()
+        monkeypatch.setattr(onecli._sync._signup, "Lock", lambda: lock)
+        sync_recording.fake_clock(monkeypatch)
+        answers = SignUpAnswers(lock)
+        with httpx2.Client(transport=answers) as client:
+            signup = OneCLI.sign_up(url=URL, http_client=client)
+            agents: list[object] = []
+
+            def wait() -> None:
+                agents.append(signup.wait())
+
+            run_together(wait, wait)
+        assert answers.polls == 1
+        assert agents[0] is agents[1]

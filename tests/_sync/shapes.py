@@ -20,13 +20,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, assert_type
 
-from onecli import ConnectedAgent
+from onecli import AgentSignup, ConnectedAgent, OneCLI, SandboxAgent
 from onecli.types import Item, KeptAgent, Page, Vault
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from onecli import OneCLI
+    from onecli import OneCLIAgent
 
 
 def shapes(onecli: OneCLI) -> None:
@@ -97,3 +97,24 @@ def sandbox_members(agent: ConnectedAgent) -> None:
     with agent as held:
         assert_type(held, ConnectedAgent)
     del base_url, disconnect
+
+
+def sign_up_and_sandbox(me: OneCLIAgent) -> None:
+    """A sign-up and a credential you hold answer the same kind of agent."""
+    signup = OneCLI.sign_up(name="bot", runtime="linux", kind="claude", home="/tmp/x")
+    assert_type(signup, AgentSignup)
+    assert_type(signup.user_code, str)
+    assert_type(signup.interval, int)
+    assert_type(signup.wait(), SandboxAgent)
+    assert_type(me.sandbox(home="/tmp/x", timeout=5, max_retries=1), SandboxAgent)
+    # The person who approves picks the vault, not the sign-up.
+    OneCLI.sign_up(vault_id="v1")  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
+    # A sign-up takes no credential: it is how an agent gets one.
+    OneCLI.sign_up(credential="x")  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
+    # runtime is one of the four the server knows.
+    OneCLI.sign_up(runtime="plan9")  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-argument-type]
+    # Options are never positional.
+    OneCLI.sign_up("bot")  # pyright: ignore[reportCallIssue]  # ty: ignore[too-many-positional-arguments]
+    # The agent agents.create answers is one too, that can also disconnect.
+    connected: SandboxAgent = OneCLI(key="k").agents.create(vault_id="v1")
+    del connected
