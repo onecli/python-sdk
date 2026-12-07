@@ -200,7 +200,7 @@ sandbox.exec(agent.setup_command)
 
 - Your person opens `verification_url`, signs in, types `user_code`, picks a vault and approves. What the agent may use is their choice.
 - A sign-up lasts 15 minutes (`expires_at`). `wait()` polls every `interval` seconds, as the server asks, slows down when the server says so, and stops by itself after the sign-up ends.
-- `wait()` raises `OneCLIApiError` with `code` `access_denied` when your person says no, and `expired_token` when the sign-up is over: start a new one. After any other error, call `wait()` again. With `AsyncOneCLI`, `await AsyncOneCLI.sign_up(...)` and `await signup.wait()`, and cancel the task to stop waiting.
+- `wait()` raises `OneCLIApiError` with `code` `access_denied` when your person says no, and `expired_token` when the sign-up is over: start a new one. When the server no longer has the sign-up (a computer that slept past its end), it raises a `OneCLIError` that says so, from the server's answer. After any other error, call `wait()` again. With `AsyncOneCLI`, `await AsyncOneCLI.sign_up(...)` and `await signup.wait()`, and cancel the task to stop waiting.
 - The answer is a `SandboxAgent`: `env`, `setup_command`, `allow_hosts`, `base_url(host)` and `credential`, as [above](#an-agent-for-a-sandbox). It has no `disconnect()`: your person disconnects it in the dashboard, or a managing key does with `agents.disconnect(agent.id)`.
 - `sign_up` is sent once, and again only when the server was too busy to start it (429): a second try could start a second sign-up. The server limits how many sign-ups one address can start, and its 429 says when to try again.
 - Neither `repr()`, `str()`, `vars()` nor a pickle shows the poll token of a sign-up or the credential of the agent.

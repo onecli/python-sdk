@@ -394,7 +394,6 @@ class TestWait:
         [
             ("access_denied", 400),
             ("expired_token", 400),
-            ("unauthenticated", 401),
             ("internal", 500),
         ],
     )
@@ -406,6 +405,20 @@ class TestWait:
         with pytest.raises(OneCLIApiError) as caught:
             await signup.wait()
         assert (caught.value.code, caught.value.status_code) == (code, status)
+        assert len(calls) == 2
+
+    async def test_says_the_sign_up_is_over_when_the_server_no_longer_has_it(
+        self, monkeypatch: pytest.MonkeyPatch, clock: FakeClock
+    ) -> None:
+        # A computer that slept past the end wakes up to this: the server deleted the sign-up.
+        calls = record(monkeypatch, Polls(clock, api_error(401, "unauthenticated")))
+        signup = await sign_up()
+        with pytest.raises(OneCLIError, match="the server no longer has it") as caught:
+            await signup.wait()
+        assert not isinstance(caught.value, OneCLIApiError)
+        cause = caught.value.__cause__
+        assert isinstance(cause, OneCLIApiError)
+        assert (cause.code, cause.status_code) == ("unauthenticated", 401)
         assert len(calls) == 2
 
     async def test_stops_by_itself_one_interval_after_the_sign_up_ends(

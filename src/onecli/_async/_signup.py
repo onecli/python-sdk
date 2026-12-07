@@ -46,6 +46,12 @@ _TOO_MANY: Final = 429
 _ENDED: Final = (
     "The sign-up ended before anyone approved it. Start a new one with OneCLI.sign_up()."
 )
+# For a 401: the poll sends the id and token the server gave, so the server
+# no longer has the sign-up.
+_GONE: Final = (
+    "This sign-up is over, and the server no longer has it. Start a new one with OneCLI.sign_up()."
+)
+_UNAUTHENTICATED: Final = 401
 
 
 def _text(data: object, name: str) -> str | None:
@@ -167,9 +173,11 @@ class AsyncAgentSignup:
 
         Raises ``OneCLIApiError`` when the server ends the sign-up: ``code`` is
         ``access_denied`` (your person said no) or ``expired_token`` (it is
-        over). After any other error, call ``wait()`` again while the sign-up
-        lasts. A second ``wait()`` waits for the one that runs, and after the
-        agent came, ``wait()`` answers it again with no call.
+        over). Raises ``OneCLIError`` from the server's answer when the sign-up
+        is over and the server no longer has it. After any other error, call
+        ``wait()`` again while the sign-up lasts. A second ``wait()`` waits for
+        the one that runs, and after the agent came, ``wait()`` answers it
+        again with no call.
         """
         async with self._lock:
             if self._agent is not None:
@@ -208,6 +216,10 @@ class AsyncAgentSignup:
                     )
                 elif error.status_code == _TOO_MANY:
                     self._poll_every_ms = max(self._poll_every_ms, retry_after_ms)
+                elif error.status_code == _UNAUTHENTICATED:
+                    # "No such sign-up": the server deletes one some time after it
+                    # ends, which a computer that slept through the end wakes up to.
+                    raise OneCLIError(_GONE) from error
                 elif error.code != "authorization_pending":
                     raise
             else:
