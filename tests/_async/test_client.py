@@ -12,7 +12,6 @@ import traceback
 from datetime import UTC, datetime
 from importlib.metadata import version
 from typing import Any, cast
-from unittest.mock import ANY
 
 import httpx2
 import pytest
@@ -21,49 +20,97 @@ from onecli import (
     CLIENT_HEADER,
     SDK_VERSION,
     AsyncOneCLI,
-    AsyncOneCLIAgent,
+    AsyncOneCLIAgentSession,
     OneCLIApiError,
     OneCLIError,
     OneCLIRequestError,
 )
-from onecli.types import AgentCheckUnknown, ApprovalList, NetworkTarget
-from tests._async.recording import record, stub_client
+from onecli.types import (
+    AgentSessionDetails,
+    ApprovalList,
+    NetworkTarget,
+    SessionCheck,
+    SessionCheckUnknown,
+)
+from tests._async.recording import fake_clock, record, stub_client
 from tests.stubs import RecordedCall, in_order, json_answer, v2_error
 
 pytestmark = pytest.mark.anyio
 
 # Made from parts, so no key-shaped text is in this file.
 KEY = "_".join(["oc", "key", "ownersecret0123456789"])
-CRED = "_".join(["oc", "agent", "agentsecret0123456789"])
+TOKEN = "_".join(["oc", "agent", "sessionsecret0123456789"])
 URL = "https://api.test"
 
 VAULT = {
     "id": "v1",
     "name": "Prod",
     "slug": None,
-    "private": False,
-    "agentCount": 0,
-    "itemCount": 0,
+    "canManage": True,
+    "sessionCount": 0,
+    "serviceCount": 0,
+    "memberCount": 1,
     "lastUsedAt": None,
     "createdAt": "2026-11-28T00:00:00Z",
 }
 SELF = {
-    "id": "a1",
+    "id": "s1",
     "name": "bot",
-    "runtime": "linux",
     "expiresAt": None,
     "vault": {"id": "v1", "name": "Prod"},
     "gateway": {"address": "gw.example:443", "scheme": "https"},
 }
 HEALTH = {"status": "ok", "version": "x", "timestamp": "t"}
+SUMMARY = {
+    "id": "s1",
+    "name": "bot",
+    "vaultId": "v1",
+    "vault": {"id": "v1", "name": "Prod", "logoUrl": None},
+    "kind": None,
+    "provider": None,
+    "runtime": "docker",
+    "status": "live",
+    "startedBy": {"via": "key", "person": "Dana", "keyName": "ci", "yourKey": None},
+    "serviceCount": 1,
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "expiresAt": "2026-12-01T00:00:00.000Z",
+    "endedAt": None,
+    "lastUsedAt": None,
+}
+SESSION = {
+    **SUMMARY,
+    "services": [{"id": "svc1", "kind": "api_key", "name": "k", "app": None, "shared": False}],
+}
+# What starting a session answers: the session, its token once, and the gateway.
+STARTED = {
+    **SESSION,
+    "token": TOKEN,
+    "gateway": {"address": "gw.example:10255", "scheme": "http"},
+}
+ASKED = {
+    "id": "r1",
+    "vaultId": "v1",
+    "sessionId": "s1",
+    "sessionName": "bot",
+    "kind": "service",
+    "service": {"id": "svc2", "name": "GitHub", "kind": "app", "app": "github"},
+    "wanted": None,
+    "moreSeconds": None,
+    "reason": "to open the pull request",
+    "status": "pending",
+    "url": "https://app.test/v/v1?request=r1",
+    "createdAt": "2026-11-30T00:00:00.000Z",
+    "expiresAt": "2026-12-01T00:00:00.000Z",
+    "decidedAt": None,
+}
 
 
 def owner() -> AsyncOneCLI:
     return AsyncOneCLI(key=KEY, url=URL)
 
 
-def agent() -> AsyncOneCLIAgent:
-    return AsyncOneCLI.agent(credential=CRED, url=URL)
+def session() -> AsyncOneCLIAgentSession:
+    return AsyncOneCLI.agent_session(token=TOKEN, url=URL)
 
 
 def lines(calls: list[RecordedCall]) -> list[str]:
@@ -86,7 +133,7 @@ class TestTheClientHeader:
             monkeypatch, in_order(page, json_answer(200, SELF), json_answer(200, HEALTH))
         )
         await owner().vaults.list()
-        await agent().status()
+        await session().status()
         await owner().health()
         assert version("onecli-sdk") == SDK_VERSION
         for call in calls:
@@ -98,10 +145,10 @@ class TestTheClientHeader:
         answers = (json_answer(200, VAULT), json_answer(200, SELF), json_answer(200, HEALTH))
         calls = record(monkeypatch, in_order(*answers))
         await owner().vaults.get("v1")
-        await agent().status()
+        await session().status()
         await owner().health()
         assert calls[0].headers["authorization"] == f"Bearer {KEY}"
-        assert calls[1].headers["authorization"] == f"Bearer {CRED}"
+        assert calls[1].headers["authorization"] == f"Bearer {TOKEN}"
         assert "authorization" not in calls[2].headers
 
 
@@ -109,10 +156,7 @@ class TestTheWrongKeyFailsAtOnce:
     @pytest.mark.parametrize(
         ("key", "message"),
         [
-            (CRED, r"OneCLI\.agent\(\)"),
-            ("oc_connect_abc", "connect token"),
-            ("aoc_abc", r"old agent token\. OneCLI 3\.0 no longer accepts it"),
-            ("oat_abc", "managing key"),
+            (TOKEN, r"OneCLI\.agent_session\(\)"),
             ("oc_poll_abc", "managing key"),
             ("oc_scim_abc", "managing key"),
         ],
@@ -125,48 +169,48 @@ class TestTheWrongKeyFailsAtOnce:
             AsyncOneCLI(key=key)
         assert calls == []
 
-    @pytest.mark.parametrize("credential", [KEY, "oc_old_project_key", "oc_connect_abc"])
-    def test_the_agent_part_refuses(self, monkeypatch: pytest.MonkeyPatch, credential: str) -> None:
+    @pytest.mark.parametrize("token", [KEY, "anything", "oc_poll_abc"])
+    def test_the_sessions_part_refuses(self, monkeypatch: pytest.MonkeyPatch, token: str) -> None:
         calls = record(monkeypatch)
         with pytest.raises(OneCLIError, match=r"OneCLI\(key=\.\.\.\)"):
-            AsyncOneCLI.agent(credential=credential)
+            AsyncOneCLI.agent_session(token=token)
         assert calls == []
 
-    def test_the_agent_part_refuses_characters_a_credential_never_has(self) -> None:
-        with pytest.raises(OneCLIError, match="characters a credential never has"):
-            AsyncOneCLI.agent(credential=f"{CRED} x")
+    def test_the_sessions_part_refuses_characters_a_token_never_has(self) -> None:
+        with pytest.raises(OneCLIError, match="characters a token never has"):
+            AsyncOneCLI.agent_session(token=f"{TOKEN} x")
 
-    def test_the_agent_part_needs_a_credential(self) -> None:
-        with pytest.raises(OneCLIError, match="ONECLI_AGENT_CREDENTIAL"):
-            AsyncOneCLI.agent()
-        with pytest.raises(OneCLIError, match="ONECLI_AGENT_CREDENTIAL"):
-            AsyncOneCLI.agent(credential="")
+    def test_the_sessions_part_needs_a_token(self) -> None:
+        with pytest.raises(OneCLIError, match="ONECLI_AGENT_TOKEN"):
+            AsyncOneCLI.agent_session()
+        with pytest.raises(OneCLIError, match="ONECLI_AGENT_TOKEN"):
+            AsyncOneCLI.agent_session(token="")
 
     def test_the_owner_part_needs_a_key(self) -> None:
         # An empty key is not refused here, as in node-sdk: the server answers 401.
         assert repr(AsyncOneCLI(url=URL)) == "AsyncOneCLI(url='https://api.test')"
 
     async def test_reads_keys_from_the_environment(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("ONECLI_AGENT_CREDENTIAL", CRED)
+        monkeypatch.setenv("ONECLI_AGENT_TOKEN", TOKEN)
         monkeypatch.setenv("ONECLI_URL", URL)
         monkeypatch.setenv("ONECLI_API_KEY", KEY)
         calls = record(monkeypatch, in_order(json_answer(200, SELF), json_answer(200, VAULT)))
-        assert isinstance(AsyncOneCLI.agent(), AsyncOneCLIAgent)
-        await AsyncOneCLI.agent().status()
+        assert isinstance(AsyncOneCLI.agent_session(), AsyncOneCLIAgentSession)
+        await AsyncOneCLI.agent_session().status()
         await AsyncOneCLI().vaults.get("v1")
         assert [call.headers["authorization"] for call in calls] == [
-            f"Bearer {CRED}",
+            f"Bearer {TOKEN}",
             f"Bearer {KEY}",
         ]
-        assert lines(calls) == ["GET /v2/agents/me", "GET /v2/vaults/v1"]
+        assert lines(calls) == ["GET /v2/agent-sessions/me", "GET /v2/vaults/v1"]
 
-    async def test_the_agent_part_also_reads_onecli_api_host(
+    async def test_the_sessions_part_also_reads_onecli_api_host(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ONECLI_API_HOST", "https://host.test")
         record(monkeypatch, in_order(json_answer(200, SELF)))
-        me = AsyncOneCLI.agent(credential=CRED)
-        assert repr(me) == "AsyncOneCLIAgent(url='https://host.test')"
+        me = AsyncOneCLI.agent_session(token=TOKEN)
+        assert repr(me) == "AsyncOneCLIAgentSession(url='https://host.test')"
         # The owner part does not: its default is the hosted API.
         assert repr(AsyncOneCLI(key=KEY)) == "AsyncOneCLI(url='https://api.onecli.sh')"
         await me.status()
@@ -204,9 +248,9 @@ class TestTheWrongKeyFailsAtOnce:
         with pytest.raises(OneCLIError, match=message):
             AsyncOneCLI(key=KEY, url="")
         with pytest.raises(OneCLIError, match=message):
-            AsyncOneCLI.agent(credential=CRED, url="")
+            AsyncOneCLI.agent_session(token=TOKEN, url="")
         with pytest.raises(OneCLIError, match=message):
-            await AsyncOneCLI.connect("oc_connect_abc", url="")
+            await AsyncOneCLI.request_session(url="")
         assert calls == []
 
     def test_keeps_a_url_with_a_path_and_drops_its_trailing_slashes(self) -> None:
@@ -221,7 +265,7 @@ class TestTheWrongKeyFailsAtOnce:
         with pytest.raises(OneCLIError, match="timeout"):
             AsyncOneCLI(key=KEY, url=URL, timeout=timeout)
         with pytest.raises(OneCLIError, match="timeout"):
-            AsyncOneCLI.agent(credential=CRED, url=URL, timeout=timeout)
+            AsyncOneCLI.agent_session(token=TOKEN, url=URL, timeout=timeout)
         assert calls == []
 
 
@@ -280,76 +324,7 @@ class TestTheOwnerPart:
             "GET /v2/vaults?q=pr&limit=1&cursor=c2",
         ]
 
-    async def test_the_connect_token(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        token = "_".join(["oc", "connect", "x"])
-        made = {"enabled": True, "createdAt": "t", "lastUsedAt": None, "connectToken": token}
-        status = {"enabled": False, "createdAt": None, "lastUsedAt": None}
-        answers = (json_answer(201, made), json_answer(204), json_answer(200, status))
-        calls = record(monkeypatch, in_order(*answers))
-        created = await owner().vaults.connect_token.create("v1")
-        assert created.connect_token == token
-        assert token not in repr(created)
-        await owner().vaults.connect_token.disable("v1")
-        assert (await owner().vaults.connect_token.get("v1")).enabled is False
-        assert lines(calls) == [
-            "POST /v2/vaults/v1/connect-token",
-            "DELETE /v2/vaults/v1/connect-token",
-            "GET /v2/vaults/v1/connect-token",
-        ]
-        assert "idempotency-key" not in calls[0].headers
-
-    async def test_one_use_connect_tokens(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        row = {
-            "id": "t1",
-            "vaultId": "v1",
-            "name": "box",
-            "provider": None,
-            "createdAt": "t",
-            "expiresAt": "t2",
-        }
-        token = "_".join(["oc", "connect", "oneuse"])
-        answers = (
-            json_answer(200, {"data": [row], "nextCursor": "c2"}),
-            json_answer(200, {"data": [row], "nextCursor": "c2"}),
-            json_answer(200, {"data": [{**row, "id": "t2"}], "nextCursor": None}),
-            json_answer(201, {**row, "connectToken": token}),
-            json_answer(201, {**row, "connectToken": token}),
-            json_answer(204),
-        )
-        calls = record(monkeypatch, in_order(*answers))
-        oc = owner()
-        listed = await oc.vaults.connect_tokens.list("v1", limit=1)
-        assert [wire(t) for t in listed.data] == [row]
-        ids = [t.id async for t in oc.vaults.connect_tokens.iterate("v1")]
-        assert ids == ["t1", "t2"]
-        made = await oc.vaults.connect_tokens.create("v1", name="box", expires_in_minutes=5)
-        assert made.connect_token == token
-        await oc.vaults.connect_tokens.create("v1")
-        await oc.vaults.connect_tokens.revoke("v1", "t/1")
-        assert lines(calls) == [
-            "GET /v2/vaults/v1/connect-tokens?limit=1",
-            "GET /v2/vaults/v1/connect-tokens",
-            "GET /v2/vaults/v1/connect-tokens?cursor=c2",
-            "POST /v2/vaults/v1/connect-tokens",
-            "POST /v2/vaults/v1/connect-tokens",
-            "DELETE /v2/vaults/v1/connect-tokens/t%2F1",
-        ]
-        assert calls[3].body == {"name": "box", "expiresInMinutes": 5}
-        assert calls[4].body == {}
-        for call in calls:
-            assert "idempotency-key" not in call.headers
-
-    async def test_one_use_connect_tokens_refuse_an_empty_id_before_any_call(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        calls = record(monkeypatch)
-        with pytest.raises(OneCLIError, match="id is required"):
-            await owner().vaults.connect_tokens.create("")
-        with pytest.raises(OneCLIError, match="id is required"):
-            await owner().vaults.connect_tokens.revoke("v1", "")
-        assert calls == []
-
-    async def test_items(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_services(self, monkeypatch: pytest.MonkeyPatch) -> None:
         answers = (
             json_answer(200, {"data": [], "nextCursor": None}),
             json_answer(201, {}),
@@ -357,27 +332,27 @@ class TestTheOwnerPart:
             json_answer(200, {}),
             json_answer(204),
             json_answer(204),
-            json_answer(200, {"item": "allow", "tools": []}),
+            json_answer(200, {"service": "allow", "tools": []}),
         )
         calls = record(monkeypatch, in_order(*answers))
         oc = owner()
-        await oc.items.list("v1", deleted=True)
-        await oc.items.create(
+        await oc.services.list("v1", deleted=True)
+        await oc.services.create(
             "v1", kind="api_key", name="k", value="s3cret", host_pattern="api.example.com"
         )
-        await oc.items.update("i1", name="n", if_match=3)
-        await oc.items.set_value("i1", "new", if_match=4)
-        await oc.items.delete("i1")
-        await oc.items.delete("i1", destroy=True)
-        await oc.items.set_permissions("i1", item="ask")
+        await oc.services.update("i1", name="n", if_match=3)
+        await oc.services.set_value("i1", "new", if_match=4)
+        await oc.services.delete("i1")
+        await oc.services.delete("i1", destroy=True)
+        await oc.services.set_permissions("i1", service="ask")
         assert lines(calls) == [
-            "GET /v2/vaults/v1/items?deleted=true",
-            "POST /v2/vaults/v1/items",
-            "PATCH /v2/items/i1",
-            "PUT /v2/items/i1/value",
-            "DELETE /v2/items/i1",
-            "DELETE /v2/items/i1?destroy=true",
-            "PUT /v2/items/i1/permissions",
+            "GET /v2/vaults/v1/services?deleted=true",
+            "POST /v2/vaults/v1/services",
+            "PATCH /v2/services/i1",
+            "PUT /v2/services/i1/value",
+            "DELETE /v2/services/i1",
+            "DELETE /v2/services/i1?destroy=true",
+            "PUT /v2/services/i1/permissions",
         ]
         assert calls[1].body == {
             "kind": "api_key",
@@ -389,9 +364,9 @@ class TestTheOwnerPart:
         assert calls[2].body == {"name": "n"}
         assert calls[3].headers["if-match"] == '"4"'
         assert calls[3].body == {"value": "new"}
-        assert calls[6].body == {"item": "ask"}
+        assert calls[6].body == {"service": "ask"}
 
-    async def test_the_rest_of_items(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_the_rest_of_services(self, monkeypatch: pytest.MonkeyPatch) -> None:
         version_row = {"version": 2, "createdAt": "t", "createdBy": None}
         answers = (
             json_answer(200, {"data": [], "nextCursor": None}),
@@ -400,41 +375,41 @@ class TestTheOwnerPart:
             json_answer(200, {}),
             json_answer(200, {"data": [version_row]}),
             json_answer(200, {}),
-            json_answer(200, {"item": None, "tools": []}),
-            json_answer(200, {"item": None, "tools": []}),
+            json_answer(200, {"service": None, "tools": []}),
+            json_answer(200, {"service": None, "tools": []}),
         )
         calls = record(monkeypatch, in_order(*answers))
         oc = owner()
-        await oc.items.list("v1", deleted=False, limit=2, cursor="c")
-        await oc.items.create("v1", kind="llm_key", provider="anthropic", value="s3cret")
-        await oc.items.get("i1")
-        await oc.items.restore("i1", idempotency_key="r1")
-        assert [v.version for v in await oc.items.versions("i1")] == [2]
-        await oc.items.restore_version("i1", 2)
-        await oc.items.get_permissions("i1")
+        await oc.services.list("v1", deleted=False, limit=2, cursor="c")
+        await oc.services.create("v1", kind="llm_key", provider="anthropic", value="s3cret")
+        await oc.services.get("i1")
+        await oc.services.restore("i1", idempotency_key="r1")
+        assert [v.version for v in await oc.services.versions("i1")] == [2]
+        await oc.services.restore_version("i1", 2)
+        await oc.services.get_permissions("i1")
         tools = [{"tool": "send", "level": "never"}]
-        await oc.items.set_permissions("i1", item=None, tools=tools)
+        await oc.services.set_permissions("i1", service=None, tools=tools)
         assert lines(calls) == [
-            "GET /v2/vaults/v1/items?deleted=false&limit=2&cursor=c",
-            "POST /v2/vaults/v1/items",
-            "GET /v2/items/i1",
-            "POST /v2/items/i1/restore",
-            "GET /v2/items/i1/versions",
-            "POST /v2/items/i1/versions/2/restore",
-            "GET /v2/items/i1/permissions",
-            "PUT /v2/items/i1/permissions",
+            "GET /v2/vaults/v1/services?deleted=false&limit=2&cursor=c",
+            "POST /v2/vaults/v1/services",
+            "GET /v2/services/i1",
+            "POST /v2/services/i1/restore",
+            "GET /v2/services/i1/versions",
+            "POST /v2/services/i1/versions/2/restore",
+            "GET /v2/services/i1/permissions",
+            "PUT /v2/services/i1/permissions",
         ]
         assert calls[1].body == {"kind": "llm_key", "provider": "anthropic", "value": "s3cret"}
         assert calls[3].headers["idempotency-key"] == "r1"
         assert "idempotency-key" in calls[5].headers
-        assert calls[7].body == {"item": None, "tools": tools}
+        assert calls[7].body == {"service": None, "tools": tools}
 
-    async def test_an_items_injection_config_takes_python_or_api_names(
+    async def test_a_services_injection_config_takes_python_or_api_names(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         calls = record(monkeypatch, in_order(json_answer(201, {}), json_answer(201, {})))
         for config in ({"header_name": "X-Key"}, {"headerName": "X-Key"}):
-            await owner().items.create(
+            await owner().services.create(
                 "v1",
                 kind="api_key",
                 name="k",
@@ -452,78 +427,288 @@ class TestTheOwnerPart:
             }
         ] * 2
 
-    async def test_items_iterate(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        item = {"id": "i1", "kind": "api_key", "name": "k"}
+    async def test_services_iterate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        service = {"id": "i1", "kind": "api_key", "name": "k"}
         answers = (
-            json_answer(200, {"data": [item], "nextCursor": "c2"}),
+            json_answer(200, {"data": [service], "nextCursor": "c2"}),
             json_answer(200, {"data": [], "nextCursor": None}),
         )
         calls = record(monkeypatch, in_order(*answers))
-        assert [i.id async for i in owner().items.iterate("v1", deleted=True)] == ["i1"]
+        assert [i.id async for i in owner().services.iterate("v1", deleted=True)] == ["i1"]
         assert lines(calls) == [
-            "GET /v2/vaults/v1/items?deleted=true",
-            "GET /v2/vaults/v1/items?deleted=true&cursor=c2",
+            "GET /v2/vaults/v1/services?deleted=true",
+            "GET /v2/vaults/v1/services?deleted=true&cursor=c2",
         ]
 
-    async def test_agents_create_sends_the_vault_and_an_iso_expiry(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        new_cred = "_".join(["oc", "agent", "new"])
-        created = {
-            "id": "a1",
-            "name": "bot",
-            "vaultId": "v1",
-            "runtime": "docker",
-            "createdAt": "t",
-            "expiresAt": "2026-12-01T00:00:00.000Z",
-            "gateway": {"address": "gw.example:10255", "scheme": "http"},
-            "credential": new_cred,
-        }
-        calls = record(monkeypatch, in_order(json_answer(201, created)))
-        made = await owner().agents.create(
-            vault_id="v1", runtime="docker", expires_at=datetime(2026, 12, 1, tzinfo=UTC)
-        )
-        assert calls[0].body == {
-            "vaultId": "v1",
-            "runtime": "docker",
-            "expiresAt": "2026-12-01T00:00:00.000Z",
-        }
-        assert "idempotency-key" not in calls[0].headers
-        assert wire(made.gateway) == {"address": "gw.example:10255", "scheme": "http"}
-        assert made.credential == new_cred
-
-    async def test_agents_list_get_rename_disconnect(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_vault_sources(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        source = {"id": "src1", "provider": "onepassword", "name": "Team", "status": "paired"}
         answers = (
+            json_answer(200, {"data": [source], "nextCursor": "c2"}),
+            json_answer(200, {"data": [source], "nextCursor": "c2"}),
             json_answer(200, {"data": [], "nextCursor": None}),
-            json_answer(200, {}),
-            json_answer(200, {}),
-            json_answer(204),
         )
         calls = record(monkeypatch, in_order(*answers))
         oc = owner()
-        await oc.agents.list(vault="v1")
-        await oc.agents.get("a1")
-        await oc.agents.rename("a1", name="x")
-        await oc.agents.disconnect("a1")
+        assert [s.id for s in (await oc.vaults.sources("v1", limit=1)).data] == ["src1"]
+        assert [s.id async for s in oc.vaults.iterate_sources("v1")] == ["src1"]
         assert lines(calls) == [
-            "GET /v2/agents?vault=v1",
-            "GET /v2/agents/a1",
-            "PATCH /v2/agents/a1",
-            "DELETE /v2/agents/a1",
+            "GET /v2/vaults/v1/sources?limit=1",
+            "GET /v2/vaults/v1/sources",
+            "GET /v2/vaults/v1/sources?cursor=c2",
         ]
-        assert calls[2].body == {"name": "x"}
 
-    async def test_agents_iterate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_agent_sessions_create_sends_the_vault_the_services_and_an_iso_end(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = record(monkeypatch, in_order(json_answer(201, STARTED)))
+        made = await owner().agent_sessions.create(
+            vault_id="v1",
+            services=["svc1"],
+            runtime="docker",
+            expires_at=datetime(2026, 12, 1, tzinfo=UTC),
+        )
+        assert calls[0].line == "POST /v2/agent-sessions"
+        assert calls[0].body == {
+            "vaultId": "v1",
+            "services": ["svc1"],
+            "runtime": "docker",
+            "expiresAt": "2026-12-01T00:00:00.000Z",
+        }
+        assert wire(made.gateway) == {"address": "gw.example:10255", "scheme": "http"}
+        assert made.token == TOKEN
+        assert (made.id, made.name, made.vault_id, made.status) == ("s1", "bot", "v1", "live")
+        assert [service.id for service in made.services] == ["svc1"]
+        assert made.service_count == 1
+        assert made.vault is not None
+        assert made.vault.name == "Prod"
+        assert made.started_by is not None
+        assert made.started_by.via == "key"
+
+    async def test_agent_sessions_create_sends_every_setting(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = record(monkeypatch, in_order(*[json_answer(201, STARTED)] * 3))
+        create = owner().agent_sessions.create
+        await create(
+            vault_name="Prod",
+            services="all",
+            source_ids=("src1",),
+            name="nightly",
+            kind="claude",
+            provider="e2b",
+            runtime="docker",
+            ttl_seconds=600,
+            home="/home/agent/.onecli",
+        )
+        await create(vault_id="v1", services=(), no_expiry=True)
+        # With no lifetime the body says nothing, and the server gives one hour.
+        await create(vault_id="v1", services=("a", "b"))
+        assert [call.body for call in calls] == [
+            {
+                "vaultName": "Prod",
+                "services": "all",
+                "sourceIds": ["src1"],
+                "name": "nightly",
+                "kind": "claude",
+                "provider": "e2b",
+                "runtime": "docker",
+                "expiresIn": 600,
+            },
+            {"vaultId": "v1", "services": [], "noExpiry": True},
+            {"vaultId": "v1", "services": ["a", "b"]},
+        ]
+        # The vault's name goes as it is: the server finds the vault.
+        assert lines(calls) == ["POST /v2/agent-sessions"] * 3
+
+    async def test_agent_sessions_create_never_gives_all_when_services_is_left_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        body = v2_error("validation_failed", "services is required.")
+        calls = record(monkeypatch, in_order(json_answer(422, body), json_answer(422, body)))
+        create = cast("Any", owner().agent_sessions.create)
+        # The type checkers refuse this call (tests/_async/shapes.py). Python
+        # itself refuses it too, before any call.
+        with pytest.raises(TypeError, match="services"):
+            await create(vault_id="v1")
+        assert calls == []
+        # Sent anyway with a value that is no list, the body goes without
+        # `services` and the server answers 422.
+        for odd in (None, 7):
+            with pytest.raises(OneCLIApiError) as caught:
+                await create(vault_id="v1", services=odd)
+            assert caught.value.status_code == 422
+        assert [call.body for call in calls] == [{"vaultId": "v1"}] * 2
+
+    @pytest.mark.parametrize(
+        "vault",
+        [{}, {"vault_id": "v1", "vault_name": "Prod"}, {"vault_id": ""}, {"vault_name": ""}],
+        ids=repr,
+    )
+    async def test_agent_sessions_create_needs_exactly_one_vault(
+        self, monkeypatch: pytest.MonkeyPatch, vault: dict[str, str]
+    ) -> None:
+        calls = record(monkeypatch)
+        with pytest.raises(OneCLIError, match="a vault_id or a vault_name, and not both"):
+            await cast("Any", owner().agent_sessions.create)(services="all", **vault)
+        assert calls == []
+
+    async def test_agent_sessions_list_get_rename_extend_end(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         answers = (
-            json_answer(200, {"data": [{"id": "a1"}], "nextCursor": "c2"}),
-            json_answer(200, {"data": [{"id": "a2"}], "nextCursor": None}),
+            json_answer(200, {"data": [SUMMARY], "nextCursor": None}),
+            json_answer(200, SESSION),
+            json_answer(200, SESSION),
+            json_answer(200, SESSION),
+            json_answer(200, SESSION),
+            json_answer(200, SESSION),
+            json_answer(204),
+            json_answer(204),
+            json_answer(204),
         )
         calls = record(monkeypatch, in_order(*answers))
-        ids = [a.id async for a in owner().agents.iterate(vault="v1", q="b", limit=1)]
-        assert ids == ["a1", "a2"]
+        sessions = owner().agent_sessions
+        listed = await sessions.list(vault="v1", status="live")
+        assert [wire(row) for row in listed.data] == [SUMMARY]
+        assert isinstance(await sessions.get("s1"), AgentSessionDetails)
+        assert (await sessions.rename("s1", name="x")).id == "s1"
+        await sessions.extend("s1", ttl_seconds=900)
+        await sessions.extend("s1", expires_at="2026-12-24T00:00:00Z")
+        await sessions.extend("s1", no_expiry=True)
+        await sessions.add_service("s1", "svc/2")
+        await sessions.remove_service("s1", "svc2")
+        await sessions.end("s1")
         assert lines(calls) == [
-            "GET /v2/agents?vault=v1&q=b&limit=1",
-            "GET /v2/agents?vault=v1&q=b&limit=1&cursor=c2",
+            "GET /v2/agent-sessions?vault=v1&status=live",
+            "GET /v2/agent-sessions/s1",
+            "PATCH /v2/agent-sessions/s1",
+            "PATCH /v2/agent-sessions/s1",
+            "PATCH /v2/agent-sessions/s1",
+            "PATCH /v2/agent-sessions/s1",
+            "PUT /v2/agent-sessions/s1/services/svc%2F2",
+            "DELETE /v2/agent-sessions/s1/services/svc2",
+            "DELETE /v2/agent-sessions/s1",
+        ]
+        assert [call.body for call in calls[2:6]] == [
+            {"name": "x"},
+            {"expiresIn": 900},
+            {"expiresAt": "2026-12-24T00:00:00Z"},
+            {"noExpiry": True},
+        ]
+        assert calls[6].body is None
+
+    async def test_agent_sessions_list_gives_a_paused_session_under_live(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Paused is not over: the list's "live" filter gives it, and the row says which it is.
+        paused = {**SUMMARY, "id": "s2", "status": "paused"}
+        answers = (
+            json_answer(200, {"data": [SUMMARY, paused], "nextCursor": None}),
+            json_answer(200, {**SESSION, "id": "s2", "status": "paused"}),
+        )
+        calls = record(monkeypatch, in_order(*answers))
+        sessions = owner().agent_sessions
+        listed = await sessions.list(vault="v1", status="live")
+        assert [(row.id, row.status) for row in listed.data] == [("s1", "live"), ("s2", "paused")]
+        assert [wire(row) for row in listed.data] == [SUMMARY, paused]
+        assert (await sessions.get("s2")).status == "paused"
+        assert lines(calls) == [
+            "GET /v2/agent-sessions?vault=v1&status=live",
+            "GET /v2/agent-sessions/s2",
+        ]
+
+    async def test_a_taken_name_says_so_in_the_first_detail(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The README's promise: 409, and details[0].issue is name_taken.
+        taken = {
+            "error": {
+                "code": "conflict",
+                "message": "A live session on this vault has this name.",
+                "details": [{"field": "name", "issue": "name_taken", "message": "Taken."}],
+                "requestId": None,
+            }
+        }
+        calls = record(monkeypatch, lambda _call: json_answer(409, taken))
+        sessions = owner().agent_sessions
+        with pytest.raises(OneCLIApiError) as started:
+            await sessions.create(vault_id="v1", services="all", name="box")
+        with pytest.raises(OneCLIApiError) as renamed:
+            await sessions.rename("s1", name="box")
+        for caught in (started, renamed):
+            assert (caught.value.status_code, caught.value.code) == (409, "conflict")
+            assert (caught.value.details[0].field, caught.value.details[0].issue) == (
+                "name",
+                "name_taken",
+            )
+        # Neither is sent again: a 409 is an answer.
+        assert lines(calls) == ["POST /v2/agent-sessions", "PATCH /v2/agent-sessions/s1"]
+
+    async def test_agent_sessions_extend_needs_exactly_one_end(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = record(monkeypatch)
+        extend = cast("Any", owner().agent_sessions.extend)
+        with pytest.raises(OneCLIError, match=r"^agent_sessions\.extend needs one of ttl_seconds"):
+            await extend("s1")
+        with pytest.raises(OneCLIError, match="Give only one of"):
+            await extend("s1", ttl_seconds=600, no_expiry=True)
+        assert calls == []
+
+    async def test_agent_sessions_iterate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        answers = (
+            json_answer(200, {"data": [{"id": "s1"}], "nextCursor": "c2"}),
+            json_answer(200, {"data": [{"id": "s2"}], "nextCursor": None}),
+        )
+        calls = record(monkeypatch, in_order(*answers))
+        rows = owner().agent_sessions.iterate(
+            vault="v1", q="ci", service="svc/1", status="ended", limit=1
+        )
+        assert [row.id async for row in rows] == ["s1", "s2"]
+        assert lines(calls) == [
+            "GET /v2/agent-sessions?vault=v1&q=ci&service=svc%2F1&status=ended&limit=1",
+            "GET /v2/agent-sessions?vault=v1&q=ci&service=svc%2F1&status=ended&limit=1&cursor=c2",
+        ]
+
+    async def test_agent_sessions_list_by_service_alone_sends_only_that(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = record(monkeypatch, in_order(json_answer(200, {"data": [], "nextCursor": None})))
+        assert (await owner().agent_sessions.list(service="svc_1")).data == []
+        assert lines(calls) == ["GET /v2/agent-sessions?service=svc_1"]
+
+    async def test_access_requests(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        answers = (
+            json_answer(200, {"data": [ASKED], "nextCursor": "c2"}),
+            json_answer(200, {"data": [ASKED], "nextCursor": "c2"}),
+            json_answer(200, {"data": [], "nextCursor": None}),
+            json_answer(200, ASKED),
+            json_answer(200, {**ASKED, "status": "allowed"}),
+            json_answer(200, {**ASKED, "status": "allowed"}),
+            json_answer(200, {**ASKED, "status": "denied"}),
+        )
+        calls = record(monkeypatch, in_order(*answers))
+        requests = owner().access_requests
+        assert [wire(row) for row in (await requests.list(vault="v1", limit=1)).data] == [ASKED]
+        waiting = requests.iterate(vault="v1", session="s1", status="pending")
+        assert [row.id async for row in waiting] == ["r1"]
+        assert (await requests.get("r1")).status == "pending"
+        assert (await requests.allow("r1")).status == "allowed"
+        await requests.allow("r1", service_id="svc2")
+        assert (await requests.deny("r/1")).status == "denied"
+        assert lines(calls) == [
+            "GET /v2/access-requests?vault=v1&limit=1",
+            "GET /v2/access-requests?vault=v1&session=s1&status=pending",
+            "GET /v2/access-requests?vault=v1&session=s1&status=pending&cursor=c2",
+            "GET /v2/access-requests/r1",
+            "PATCH /v2/access-requests/r1",
+            "PATCH /v2/access-requests/r1",
+            "PATCH /v2/access-requests/r%2F1",
+        ]
+        assert [call.body for call in calls[4:]] == [
+            {"decision": "allow"},
+            {"decision": "allow", "serviceId": "svc2"},
+            {"decision": "deny"},
         ]
 
     async def test_approvals(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -555,7 +740,7 @@ class TestTheOwnerPart:
         with pytest.raises(OneCLIError):
             await owner().vaults.delete(bad)
         with pytest.raises(OneCLIError):
-            await owner().items.delete(bad)
+            await owner().services.delete(bad)
         assert calls == []
 
 
@@ -579,12 +764,12 @@ class TestErrors:
         body = v2_error("rate_limited", "slow")
         record(monkeypatch, in_order(json_answer(429, body, {"retry-after": "7"})))
         # One try: with retries on, the SDK would wait the 7 seconds and ask again.
-        once = AsyncOneCLI.agent(credential=CRED, url=URL, max_retries=0)
+        once = AsyncOneCLI.agent_session(token=TOKEN, url=URL, max_retries=0)
         with pytest.raises(OneCLIApiError) as caught:
-            await once.items()
+            await once.services()
         assert caught.value.retry_after == 7
 
-    async def test_read_the_old_flat_shape_and_any_other_body(
+    async def test_keep_the_status_line_for_a_body_that_is_not_the_error_shape(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         answers = (
@@ -599,7 +784,7 @@ class TestErrors:
                 await owner().vaults.get("v1")
             errors.append(caught.value)
         assert [(e.code, e.reason, e.details) for e in errors] == [
-            ("unknown", "Flat message.", []),
+            ("unknown", "OneCLI returned 400", []),
             ("unknown", "OneCLI returned 500", []),
             ("unknown", "No code.", []),
         ]
@@ -609,37 +794,39 @@ class TestErrors:
     ) -> None:
         def broken(call: RecordedCall) -> httpx2.Response:
             del call
-            msg = f"fetch failed for {CRED}"
+            msg = f"fetch failed for {TOKEN}"
             raise httpx2.ConnectError(msg)
 
         record(monkeypatch, broken)
         with pytest.raises(OneCLIError) as caught:
-            await AsyncOneCLI.agent(credential=CRED, url=URL, max_retries=0).status()
+            await AsyncOneCLI.agent_session(token=TOKEN, url=URL, max_retries=0).status()
         assert str(caught.value) == "Could not reach api.test."
 
 
 class TestNoSecretLeaks:
-    SECRETS = (KEY, CRED, "oc_agent_fromserver", "s3cretpass")
+    SECRETS = (KEY, TOKEN, "oc_agent_fromserver", "s3cretpass")
 
     def leaks(self, text: str) -> list[str]:
         return [secret for secret in self.SECRETS if secret in text]
 
     def test_from_a_clients_repr_str_or_vars(self) -> None:
-        for client in (owner(), agent()):
+        for client in (owner(), session()):
             assert self.leaks(repr(client)) == []
             assert self.leaks(str(client)) == []
             assert self.leaks(repr(vars(client))) == []
             with pytest.raises(TypeError, match="cannot be pickled"):
                 pickle.dumps(client)
 
-    async def test_from_an_error_that_echoes_a_credential_or_a_proxy_url(
+    async def test_from_an_error_that_echoes_a_token_or_a_proxy_url(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        message = f"bad {CRED} via http://x:oc_agent_fromserver@gw:10255 and https://u:s3cretpass@h"
+        message = (
+            f"bad {TOKEN} via http://x:oc_agent_fromserver@gw:10255 and https://u:s3cretpass@h"
+        )
         body = v2_error("bad_request", message)
         record(monkeypatch, in_order(json_answer(400, body), json_answer(500, {"error": message})))
         errors: list[OneCLIApiError] = []
-        for call in (agent().status, owner().vaults.list):
+        for call in (session().status, owner().vaults.list):
             with pytest.raises(OneCLIApiError) as caught:
                 await call()
             errors.append(caught.value)
@@ -653,7 +840,7 @@ class TestNoSecretLeaks:
 
     def test_from_the_wrong_key_error(self) -> None:
         with pytest.raises(OneCLIError) as caught:
-            AsyncOneCLI(key=CRED)
+            AsyncOneCLI(key=TOKEN)
         assert self.leaks(str(caught.value)) == []
         assert self.leaks("".join(traceback.format_exception(caught.value))) == []
 
@@ -689,7 +876,7 @@ class TestKeysOrgRulesActivityAndUsage:
         await oc.org_rules.update("r1", enabled=False)
         await oc.org_rules.delete("r1")
         await oc.activity.list(result="blocked", from_=datetime(2026, 1, 1, tzinfo=UTC))
-        await oc.activity.usage(days=4, vault="v1")
+        await oc.activity.usage(days=14, vault="v1", session="s1")
         assert lines(calls) == [
             "GET /v2/keys?limit=2",
             "GET /v2/keys/k1",
@@ -700,7 +887,7 @@ class TestKeysOrgRulesActivityAndUsage:
             "PATCH /v2/org/rules/r1",
             "DELETE /v2/org/rules/r1",
             "GET /v2/activity?result=blocked&from=2026-01-01T00%3A00%3A00.000Z",
-            "GET /v2/usage?days=4&vault=v1",
+            "GET /v2/usage?days=14&vault=v1&session=s1",
         ]
         assert calls[4].headers["idempotency-key"] == "i"
         assert calls[4].body == {
@@ -778,15 +965,15 @@ class TestKeysOrgRulesActivityAndUsage:
         rows = [
             row.id
             async for row in oc.activity.iterate(
-                vault="v1", agent="a1", result="allowed", from_="2026-01-01", to="2026-01-02"
+                vault="v1", session="s1", result="allowed", from_="2026-01-01", to="2026-01-02"
             )
         ]
         assert rows == ["e1"]
         await oc.keys.list()
         assert lines(calls) == [
-            "GET /v2/activity?vault=v1&agent=a1&result=allowed&from=2026-01-01&to=2026-01-02",
+            "GET /v2/activity?vault=v1&session=s1&result=allowed&from=2026-01-01&to=2026-01-02",
             (
-                "GET /v2/activity?vault=v1&agent=a1&result=allowed&from=2026-01-01&to=2026-01-02"
+                "GET /v2/activity?vault=v1&session=s1&result=allowed&from=2026-01-01&to=2026-01-02"
                 "&cursor=c2"
             ),
             "GET /v2/keys",
@@ -810,76 +997,15 @@ class TestKeysOrgRulesActivityAndUsage:
         assert calls == []
 
 
-CONNECTED = {"id": "a1", "vaultId": "v1", "credential": CRED}
-TOKEN = "_".join(["oc", "connect", "tok123456"])
-
-
-class TestConnectingAnAgent:
-    async def test_with_a_connect_token_sends_it_as_the_bearer_and_takes_no_vault_id(
+class TestTheSessionsOwnPart:
+    async def test_status_and_services_read_the_sessions_own_routes(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        calls = record(monkeypatch, in_order(json_answer(201, CONNECTED)))
-        made = await AsyncOneCLI.connect(TOKEN, name="box", url=URL)
-        assert wire(made) == CONNECTED
-        assert calls[0].line == "POST /v2/agents"
-        assert calls[0].headers["authorization"] == f"Bearer {TOKEN}"
-        assert calls[0].body == {"name": "box"}
-
-    async def test_sends_a_held_credential_in_its_header_and_replace_in_the_body(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        kept = {"id": "a0", "vaultId": "v1"}
-        answers = (json_answer(200, kept), json_answer(201, CONNECTED))
-        calls = record(monkeypatch, in_order(*answers))
-        await AsyncOneCLI.connect(TOKEN, held_credential=CRED, url=URL)
-        await owner().agents.create(vault_id="v2", held_credential=CRED, replace=True)
-        assert calls[0].headers["onecli-agent-credential"] == CRED
-        assert calls[0].body == {}
-        assert calls[1].headers["onecli-agent-credential"] == CRED
-        # The owner's create gives a new agent one hour unless told otherwise.
-        assert calls[1].body == {"vaultId": "v2", "replace": True, "expiresAt": ANY}
-
-    async def test_sends_every_setting_connect_takes(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("ONECLI_API_HOST", URL)
-        calls = record(monkeypatch, in_order(json_answer(201, CONNECTED)))
-        moment = datetime(2026, 12, 24, tzinfo=UTC)
-        await AsyncOneCLI.connect(
-            TOKEN, name="box", runtime="macos", expires_at=moment, replace=False
-        )
-        assert calls[0].body == {
-            "name": "box",
-            "runtime": "macos",
-            "expiresAt": "2026-12-24T00:00:00.000Z",
-            "replace": False,
-        }
-
-    async def test_uses_a_client_it_was_given_and_leaves_it_open(self) -> None:
-        calls: list[RecordedCall] = []
-        given = stub_client(in_order(json_answer(201, CONNECTED)), calls)
-        await AsyncOneCLI.connect(TOKEN, url=URL, http_client=given)
-        assert len(calls) == 1
-        assert not given.is_closed
-        await given.aclose()
-
-    @pytest.mark.parametrize("token", [KEY, CRED, "", "oc_connect_bad token"])
-    async def test_refuses_what_is_not_a_connect_token_before_any_call(
-        self, monkeypatch: pytest.MonkeyPatch, token: str
-    ) -> None:
-        calls = record(monkeypatch)
-        with pytest.raises(OneCLIError, match="connect token"):
-            await AsyncOneCLI.connect(token, url=URL)
-        assert calls == []
-
-
-class TestTheAgentPart:
-    async def test_status_and_items_read_the_agents_own_routes(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        item = {
-            "id": "i1",
+        service = {
+            "id": "svc1",
             "kind": "api_key",
             "name": "k",
-            "service": None,
+            "app": None,
             "hosts": ["api.example.com"],
             "allows": ["read"],
             "needsApproval": False,
@@ -888,18 +1014,18 @@ class TestTheAgentPart:
         }
         answers = (
             json_answer(200, SELF),
-            json_answer(200, {"data": [item], "nextCursor": None}),
+            json_answer(200, {"data": [service], "nextCursor": None}),
             json_answer(200, {"data": [], "nextCursor": None}),
         )
         calls = record(monkeypatch, in_order(*answers))
-        me = agent()
+        me = session()
         assert wire((await me.status()).gateway) == SELF["gateway"]
-        assert [wire(i) async for i in me.iterate_items()] == [item]
-        await me.items(limit=5, cursor="c1")
+        assert [wire(row) async for row in me.iterate_services()] == [service]
+        await me.services(limit=5, cursor="c1")
         assert lines(calls) == [
-            "GET /v2/agents/me",
-            "GET /v2/agents/me/items",
-            "GET /v2/agents/me/items?limit=5&cursor=c1",
+            "GET /v2/agent-sessions/me",
+            "GET /v2/agent-sessions/me/services",
+            "GET /v2/agent-sessions/me/services?limit=5&cursor=c1",
         ]
 
     async def test_check_posts_the_call_and_maps_a_503_to_unknown(
@@ -907,7 +1033,7 @@ class TestTheAgentPart:
     ) -> None:
         allowed = {
             "decision": "allowed",
-            "item": {"id": "i1"},
+            "service": {"id": "svc1"},
             "rule": None,
             "reason": "ok",
             "code": None,
@@ -917,16 +1043,35 @@ class TestTheAgentPart:
             json_answer(503, {"decision": "unknown", "reason": "policy not loaded"}),
         )
         calls = record(monkeypatch, in_order(*answers))
-        assert (await agent().check("get", "https://api.example.com/x")).decision == "allowed"
+        assert (await session().check("get", "https://api.example.com/x")).decision == "allowed"
+        assert calls[0].line == "POST /v2/agent-sessions/me/check"
         assert calls[0].body == {"method": "GET", "url": "https://api.example.com/x"}
-        unknown = await agent().check("GET", "https://api.example.com/x")
-        assert unknown == AgentCheckUnknown(decision="unknown", reason="OneCLI returned 503")
+        assert "idempotency-key" not in calls[0].headers
+        unknown = await session().check("GET", "https://api.example.com/x")
+        assert unknown == SessionCheckUnknown(decision="unknown", reason="OneCLI returned 503")
         assert len(calls) == 2
+
+    async def test_check_names_the_service_a_session_could_ask_for(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        answer = {
+            "decision": "no_service",
+            "service": {"id": "svc9"},
+            "rule": None,
+            "reason": "The vault has a service for this host that this session was not given.",
+            "code": "not_in_session",
+        }
+        record(monkeypatch, in_order(json_answer(200, answer)))
+        found = await session().check("GET", "https://api.example.com/x")
+        assert isinstance(found, SessionCheck)
+        assert (found.decision, found.code) == ("no_service", "not_in_session")
+        assert found.service is not None
+        assert found.service.id == "svc9"
 
     async def test_check_passes_any_other_failure_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
         record(monkeypatch, in_order(json_answer(403, {"error": "no"})))
         with pytest.raises(OneCLIApiError) as caught:
-            await agent().check("GET", "https://api.example.com/x")
+            await session().check("GET", "https://api.example.com/x")
         assert caught.value.status_code == 403
 
     @pytest.mark.parametrize(
@@ -946,7 +1091,7 @@ class TestTheAgentPart:
     ) -> None:
         calls = record(monkeypatch)
         with pytest.raises(OneCLIError, match=r"^check: "):
-            await agent().check(method, url)
+            await session().check(method, url)
         assert calls == []
 
     @pytest.mark.parametrize("url", ["HTTPS://a", "http://a?x", "https://a/" + "x" * 8182])
@@ -954,132 +1099,327 @@ class TestTheAgentPart:
         self, monkeypatch: pytest.MonkeyPatch, url: str
     ) -> None:
         record(monkeypatch, in_order(json_answer(200, {"decision": "allowed"})))
-        assert (await agent().check("GET", url)).decision == "allowed"
+        assert (await session().check("GET", url)).decision == "allowed"
 
-    async def test_request_gives_an_apps_connect_link_for_an_app_id(
+    async def test_request_asks_for_a_service_or_for_more_time(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        answers = (
-            json_answer(200, SELF),
-            json_answer(200, {"origins": {"external": "https://app.test/"}}),
-        )
-        calls = record(monkeypatch, in_order(*answers))
-        made = await agent().request(" GitHub ")
-        path = "/w/v1/connections?connect=github&source=agent&agent_name=bot&agent_id=a1"
-        assert wire(made) == {
-            "service": "github",
-            "vaultId": "v1",
-            "path": path,
-            "url": f"https://app.test{path}",
-            "message": "Ask your person to add an item for github to the vault Prod. "
-            "Do not ask for a key.",
-        }
-        assert calls[1].line == "GET /v1/instance"
-        assert "authorization" not in calls[1].headers
+        more = {**ASKED, "id": "r2", "kind": "time", "service": None, "moreSeconds": 3600}
+        calls = record(monkeypatch, in_order(json_answer(201, ASKED), json_answer(200, more)))
+        asked = await session().request(service="github", reason="to open the pull request")
+        assert wire(asked) == ASKED
+        assert asked.url == "https://app.test/v/v1?request=r1"
+        again = await session().request(more_seconds=3600)
+        assert (again.kind, again.more_seconds) == ("time", 3600)
+        assert lines(calls) == ["POST /v2/access-requests"] * 2
+        assert [call.body for call in calls] == [
+            {"service": "github", "reason": "to open the pull request"},
+            {"moreSeconds": 3600},
+        ]
+        for call in calls:
+            assert call.headers["authorization"] == f"Bearer {TOKEN}"
+            # The server refuses a key on this call.
+            assert "idempotency-key" not in call.headers
 
-    async def test_request_gives_the_vaults_link_for_a_host(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("ask", [{}, {"service": "github", "more_seconds": 60}], ids=repr)
+    async def test_request_needs_exactly_one_thing_to_ask_for(
+        self, monkeypatch: pytest.MonkeyPatch, ask: dict[str, object]
     ) -> None:
-        answers = (
-            json_answer(200, SELF),
-            json_answer(200, {"origins": {"external": "https://app.test/"}}),
-        )
-        record(monkeypatch, in_order(*answers))
-        made = await agent().request("api.example.com")
-        assert made.path == "/w/v1"
-        assert made.url == "https://app.test/w/v1"
-
-    async def test_request_encodes_the_agents_name_in_the_link(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        answers = (
-            json_answer(200, {**SELF, "name": "my bot & co"}),
-            json_answer(200, {"origins": {"external": "https://app.test"}}),
-        )
-        record(monkeypatch, in_order(*answers))
-        made = await agent().request("google-calendar")
-        assert made.path == (
-            "/w/v1/connections?connect=google-calendar&source=agent&agent_name=my+bot+%26+co&agent_id=a1"
-        )
-
-    async def test_request_leaves_out_a_name_or_id_the_server_did_not_send(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        answers = (
-            json_answer(200, {**SELF, "name": "", "id": ""}),
-            json_answer(200, {"origins": {"external": "https://app.test:8443"}}),
-        )
-        record(monkeypatch, in_order(*answers))
-        made = await agent().request("github")
-        assert made.path == "/w/v1/connections?connect=github&source=agent"
-        assert made.url == f"https://app.test:8443{made.path}"
+        calls = record(monkeypatch)
+        with pytest.raises(OneCLIError, match=r"^request: ask for a service or for more_seconds"):
+            await cast("Any", session().request)(**ask)
+        assert calls == []
 
     @pytest.mark.parametrize(
-        "origin",
+        ("ask", "says"),
         [
-            {"origins": {"external": "https://u:p@evil.test"}},
-            {"origins": {"external": "javascript:alert(1)"}},
-            {"origins": {"external": "https://app.test/sub"}},
-            {"origins": {"external": "https://app.test/?x=1"}},
-            {"origins": {"external": "https://app.test/#f"}},
-            {"origins": {"external": 42}},
-            {"origins": "https://app.test"},
-            {},
-            [],
+            ({"service": "  "}, "name a service by its id"),
+            ({"service": "s" * 256}, "name a service by its id"),
+            ({"more_seconds": 59}, r"more_seconds must be .* from 60 to 7776000 \(90 days\)\.$"),
+            ({"more_seconds": 7_776_001}, "more_seconds must be a whole number of seconds from 60"),
+            ({"service": "github", "reason": 5}, "the reason must be 1 to 500 characters"),
+            ({"more_seconds": 90.5}, "more_seconds must be a whole number"),
+            ({"more_seconds": True}, "more_seconds must be a whole number"),
+            ({"service": "github", "reason": ""}, "the reason must be 1 to 500 characters"),
+            ({"service": "github", "reason": "r" * 501}, "the reason must be 1 to 500"),
         ],
         ids=repr,
     )
-    async def test_request_leaves_url_none_for_an_odd_origin(
-        self, monkeypatch: pytest.MonkeyPatch, origin: object
-    ) -> None:
-        record(monkeypatch, in_order(json_answer(200, SELF), json_answer(200, origin)))
-        assert (await agent().request("github")).url is None
-
-    @pytest.mark.parametrize(
-        "origin",
-        [
-            "https://app.test/?",
-            "https://app.test/#",
-            "https://app.test/./",
-            "https://app.test/a/..",
-        ],
-    )
-    async def test_request_reads_the_origin_as_a_browser_does(
-        self, monkeypatch: pytest.MonkeyPatch, origin: str
-    ) -> None:
-        answers = (json_answer(200, SELF), json_answer(200, {"origins": {"external": origin}}))
-        record(monkeypatch, in_order(*answers))
-        assert (await agent().request("api.example.com")).url == "https://app.test/w/v1"
-
-    async def test_request_leaves_url_none_when_the_instance_call_fails(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        answers = (json_answer(200, SELF), json_answer(404, {"error": "gone"}))
-        record(monkeypatch, in_order(*answers))
-        assert (await agent().request("github")).url is None
-
-    @pytest.mark.parametrize("vault", [{"id": "v/1", "name": "x"}, {"name": "x"}, None])
-    async def test_request_refuses_a_vault_id_that_is_not_safe(
-        self, monkeypatch: pytest.MonkeyPatch, vault: object
-    ) -> None:
-        record(monkeypatch, in_order(json_answer(200, {**SELF, "vault": vault})))
-        with pytest.raises(OneCLIError, match="vault id is not safe"):
-            await agent().request("github")
-
-    @pytest.mark.parametrize("service", ["../x", "", " ", "-x", "a" * 101, "a b"])
-    async def test_request_refuses_a_bad_service(
-        self, monkeypatch: pytest.MonkeyPatch, service: str
+    async def test_request_checks_what_is_asked_before_any_call(
+        self, monkeypatch: pytest.MonkeyPatch, ask: dict[str, object], says: str
     ) -> None:
         calls = record(monkeypatch)
-        with pytest.raises(OneCLIError, match=r"^request: "):
-            await agent().request(service)
+        with pytest.raises(OneCLIError, match=rf"^request: {says}"):
+            await cast("Any", session().request)(**ask)
         assert calls == []
 
+    async def test_request_sends_the_service_trimmed_and_takes_the_longest_of_each(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = record(monkeypatch, lambda _call: json_answer(201, ASKED))
+        await session().request(service="  " + "s" * 255 + "\n", reason="r" * 500)
+        await session().request(more_seconds=60)
+        await session().request(more_seconds=7_776_000)
+        assert [call.body for call in calls] == [
+            {"service": "s" * 255, "reason": "r" * 500},
+            {"moreSeconds": 60},
+            {"moreSeconds": 7_776_000},
+        ]
+
+    async def test_request_is_not_sent_again_after_it_may_have_run(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = record(monkeypatch, in_order(json_answer(503, v2_error("unavailable", "later"))))
+        with pytest.raises(OneCLIApiError) as caught:
+            await session().request(service="github")
+        assert caught.value.status_code == 503
+        assert len(calls) == 1
+
+    async def test_get_request_reads_one_of_its_own(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls = record(monkeypatch, in_order(json_answer(200, ASKED)))
+        assert (await session().get_request("r/1")).status == "pending"
+        assert lines(calls) == ["GET /v2/access-requests/r%2F1"]
+
+    async def test_wait_for_request_reads_every_three_seconds_until_a_person_answers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clock = fake_clock(monkeypatch)
+        answers = (
+            json_answer(200, ASKED),
+            json_answer(200, ASKED),
+            json_answer(200, {**ASKED, "status": "denied"}),
+        )
+        calls = record(monkeypatch, in_order(*answers))
+        # Never an error for a denied request: the status says it.
+        assert (await session().wait_for_request("r1")).status == "denied"
+        assert lines(calls) == ["GET /v2/access-requests/r1"] * 3
+        assert clock.sleeps == [3000, 3000]
+
+    async def test_wait_for_request_answers_a_request_still_pending_when_its_time_passed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clock = fake_clock(monkeypatch)
+        calls = record(monkeypatch, in_order(*[json_answer(200, ASKED)] * 3))
+        found = await session().wait_for_request("r1", timeout_seconds=5)
+        assert found.status == "pending"
+        # The last wait is only what was left of the five seconds.
+        assert clock.sleeps == [3000, 2000]
+        assert len(calls) == 3
+
+    async def test_wait_for_request_waits_15_minutes_unless_told_otherwise(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clock = fake_clock(monkeypatch)
+        record(monkeypatch, lambda _call: json_answer(200, ASKED))
+        assert (await session().wait_for_request("r1")).status == "pending"
+        assert sum(clock.sleeps) == 900_000
+
+    @pytest.mark.parametrize("seconds", [-1, float("inf"), float("nan"), True, "5"])
+    async def test_wait_for_request_refuses_a_bad_time_before_any_call(
+        self, monkeypatch: pytest.MonkeyPatch, seconds: float
+    ) -> None:
+        calls = record(monkeypatch)
+        with pytest.raises(OneCLIError, match=r"^wait_for_request: timeout_seconds must be"):
+            await session().wait_for_request("r1", timeout_seconds=seconds)
+        assert calls == []
+
+    async def test_wait_for_request_with_no_time_reads_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clock = fake_clock(monkeypatch)
+        calls = record(monkeypatch, in_order(json_answer(200, ASKED)))
+        assert (await session().wait_for_request("r1", timeout_seconds=0)).status == "pending"
+        assert (len(calls), clock.sleeps) == (1, [])
+
+    async def test_wait_for_request_waits_as_the_server_says_after_too_many_reads(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clock = fake_clock(monkeypatch)
+        busy = json_answer(429, v2_error("rate_limited", "Slow down."), {"retry-after": "7"})
+        answers = (busy, json_answer(200, ASKED), json_answer(200, {**ASKED, "status": "allowed"}))
+        calls = record(monkeypatch, in_order(*answers))
+        once = AsyncOneCLI.agent_session(token=TOKEN, url=URL, max_retries=0)
+        found = await once.wait_for_request("r1")
+        assert found.status == "allowed"
+        assert len(calls) == 3
+        # The server's seven seconds, kept for the reads that follow.
+        assert clock.sleeps == [7000, 7000]
+
+    async def test_wait_for_request_raises_any_other_failure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake_clock(monkeypatch)
+        record(monkeypatch, in_order(json_answer(404, v2_error("not_found", "No such request."))))
+        with pytest.raises(OneCLIApiError) as caught:
+            await session().wait_for_request("r1")
+        assert caught.value.code == "not_found"
+
+    async def test_wait_for_request_says_so_when_its_time_passed_with_no_read_answered(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake_clock(monkeypatch)
+        busy = json_answer(429, v2_error("rate_limited", "Slow down."), {"retry-after": "9"})
+        calls = record(monkeypatch, lambda _call: busy)
+        once = AsyncOneCLI.agent_session(token=TOKEN, url=URL, max_retries=0)
+        with pytest.raises(OneCLIError, match=r"ended before the server answered a read\.$"):
+            await once.wait_for_request("r1", timeout_seconds=5)
+        assert len(calls) == 2
+
+    async def test_wait_for_request_takes_its_time_only_as_the_node_sdk_does(self) -> None:
+        # The reads use the client's own timeout and max_retries.
+        wait = cast("Any", session().wait_for_request)
+        with pytest.raises(TypeError, match="max_retries"):
+            await wait("r1", max_retries=0)
+        with pytest.raises(TypeError, match="timeout"):
+            await wait("r1", timeout=1)
+
+    async def test_end_ends_the_session_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls = record(monkeypatch, in_order(json_answer(204)))
+        me = session()
+        await me.end()
+        await me.end()
+        assert lines(calls) == ["DELETE /v2/agent-sessions/me"]
+        assert calls[0].headers["authorization"] == f"Bearer {TOKEN}"
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            json_answer(401, v2_error("unauthenticated", "No such session.")),
+            # A proxy's own 401, or a server that is not OneCLI: no code at all.
+            json_answer(401, {"message": "Unauthorized"}),
+        ],
+    )
+    async def test_end_is_not_done_when_the_server_does_not_know_the_token(
+        self, monkeypatch: pytest.MonkeyPatch, answer: httpx2.Response
+    ) -> None:
+        # A wrong ONECLI_URL answers this while the session lives on.
+        calls = record(monkeypatch, in_order(answer, answer))
+        me = session()
+        for _ in range(2):
+            with pytest.raises(OneCLIApiError) as caught:
+                await me.end()
+            assert caught.value.status_code == 401
+            assert caught.value.code != "session_over"
+            assert str(caught.value).endswith(
+                "The server does not know this token, so the SDK cannot tell that the "
+                "session ended."
+            )
+        # Not done: the second end() asked again.
+        assert len(calls) == 2
+
+    async def test_end_passes_on_any_other_failure_as_it_is(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        record(monkeypatch, in_order(json_answer(403, v2_error("forbidden", "No."))))
+        with pytest.raises(OneCLIApiError) as caught:
+            await session().end()
+        assert (caught.value.status_code, caught.value.reason) == (403, "No.")
+
+    async def test_end_does_not_count_a_paused_session_as_ended(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Paused is not over: the 401 is passed on, and the next end() asks again.
+        paused = json_answer(401, v2_error("session_paused", "This agent session is paused."))
+        calls = record(monkeypatch, in_order(paused, paused, json_answer(204)))
+        me = session()
+        for _ in range(2):
+            with pytest.raises(OneCLIApiError) as caught:
+                await me.end()
+            assert (caught.value.status_code, caught.value.code) == (401, "session_paused")
+        await me.end()
+        assert len(calls) == 3
+
+    async def test_end_counts_a_session_that_is_over_as_done(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        over = json_answer(401, v2_error("session_over", "This agent session is over."))
+        calls = record(monkeypatch, in_order(over))
+        me = session()
+        await me.end()
+        await me.end()
+        assert len(calls) == 1
+
+    async def test_end_can_be_tried_again_after_a_failure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        answers = (json_answer(500, v2_error("internal", "boom")), json_answer(204))
+        calls = record(monkeypatch, in_order(*answers))
+        me = AsyncOneCLI.agent_session(token=TOKEN, url=URL, max_retries=0)
+        with pytest.raises(OneCLIApiError):
+            await me.end()
+        await me.end()
+        assert len(calls) == 2
+
     def test_has_no_owner_calls(self) -> None:
-        me = agent()
-        for name in ("vaults", "agents", "approvals", "keys", "org_rules", "activity", "v1"):
+        me = session()
+        owner_only = (
+            "vaults",
+            "agent_sessions",
+            "access_requests",
+            "approvals",
+            "keys",
+            "org_rules",
+            "activity",
+            "v1",
+        )
+        for name in owner_only:
             assert not hasattr(me, name)
-        assert callable(me.items)
+        # It can never start, change or extend a session.
+        for name in ("create", "extend", "rename", "add_service"):
+            assert not hasattr(me, name)
+        assert callable(me.services)
+
+
+class TestWithNoKey:
+    async def test_the_skill_is_read_as_text_with_no_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        page = httpx2.Response(
+            200, content=b"# Skill", headers={"content-type": "text/markdown; charset=utf-8"}
+        )
+        calls = record(monkeypatch, in_order(page))
+        assert await owner().skill() == "# Skill"
+        assert lines(calls) == ["GET /v2/skill"]
+        assert "authorization" not in calls[0].headers
+
+    async def test_a_failed_skill_is_the_api_error_of_every_call(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        record(monkeypatch, in_order(json_answer(500, v2_error("internal", "Down."))))
+        with pytest.raises(OneCLIApiError) as caught:
+            await owner().skill(max_retries=0)
+        assert (caught.value.status_code, caught.value.code) == (500, "internal")
+
+    async def test_a_client_with_no_key_reads_what_needs_none_and_refuses_the_rest_unsent(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("ONECLI_API_KEY", raising=False)
+        answers = (json_answer(200, HEALTH), httpx2.Response(200, content=b"# Skill"))
+        calls = record(monkeypatch, in_order(*answers))
+        oc = AsyncOneCLI(url=URL)
+        assert (await oc.health()).status == "ok"
+        assert await oc.skill() == "# Skill"
+        with pytest.raises(OneCLIError) as caught:
+            await oc.vaults.list()
+        assert str(caught.value) == "No key: pass one to OneCLI(key=...) or set ONECLI_API_KEY."
+        assert not isinstance(caught.value, OneCLIApiError)
+        assert lines(calls) == ["GET /v2/health", "GET /v2/skill"]
+
+    @pytest.mark.parametrize("blank", ["   ", "\t\n", "\u00a0"], ids=repr)
+    async def test_a_key_of_only_whitespace_is_no_key_and_is_never_sent(
+        self, monkeypatch: pytest.MonkeyPatch, blank: str
+    ) -> None:
+        # Sent, it would be a bare "Bearer" and a 401 that names no cause.
+        calls = record(monkeypatch, in_order())
+        with pytest.raises(OneCLIError) as caught:
+            await AsyncOneCLI(key=blank, url=URL).vaults.list()
+        assert str(caught.value) == "No key: pass one to OneCLI(key=...) or set ONECLI_API_KEY."
+        assert lines(calls) == []
+
+    def test_a_session_token_of_only_whitespace_is_no_token(self) -> None:
+        with pytest.raises(OneCLIError) as caught:
+            AsyncOneCLI.agent_session(token="   ", url=URL)
+        assert str(caught.value).startswith("No agent session token:")
 
 
 class TestClosing:
@@ -1088,7 +1428,7 @@ class TestClosing:
         given = stub_client(in_order(json_answer(200, HEALTH), json_answer(200, SELF)), calls)
         async with AsyncOneCLI(key=KEY, url=URL, http_client=given) as oc:
             await oc.health()
-        async with AsyncOneCLI.agent(credential=CRED, url=URL, http_client=given) as me:
+        async with AsyncOneCLI.agent_session(token=TOKEN, url=URL, http_client=given) as me:
             await me.status()
         assert not given.is_closed
         assert len(calls) == 2
@@ -1098,7 +1438,7 @@ class TestClosing:
         oc = owner()
         await oc.aclose()
         await oc.aclose()
-        me = agent()
+        me = session()
         async with me:
             pass
         await me.aclose()

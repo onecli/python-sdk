@@ -69,7 +69,7 @@ jobs:
       - run: uv pip list
       - run: uv run --no-sync pytest
 
-  # The agent-env cases still match node-sdk's, byte for byte.
+  # The session-env cases still match node-sdk's, byte for byte.
   fixtures:
     name: node-sdk fixtures
     runs-on: ubuntu-latest

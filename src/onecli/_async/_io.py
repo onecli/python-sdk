@@ -17,6 +17,8 @@ import anyio
 import anyio.lowlevel
 import httpx2
 
+from onecli._proxy import direct_mounts
+
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator
     from contextlib import AbstractContextManager
@@ -92,8 +94,12 @@ def try_deadline(seconds: float) -> AbstractContextManager[object]:
 
 
 def new_client(cookies: CookieJar) -> httpx2.AsyncClient:
-    """The connection pool a client makes for itself, and closes with itself."""
-    return httpx2.AsyncClient(cookies=cookies, follow_redirects=False)
+    """The connection pool a client makes for itself, and closes with itself.
+
+    It takes the environment's proxy and certificate settings, but for one
+    proxy: the OneCLI gateway. The SDK's own calls go straight to the API.
+    """
+    return httpx2.AsyncClient(cookies=cookies, follow_redirects=False, mounts=direct_mounts())
 
 
 @contextlib.asynccontextmanager

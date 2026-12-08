@@ -1,73 +1,79 @@
 # Made from src/onecli/_async/_client.py by scripts/gen_sync.py. Do not edit.
-"""The two parts of the client: the owner part and the agent part."""
+"""The two parts of the client: the owner part and an agent session's own part."""
 
 from __future__ import annotations
 
 import os
 import re
-from typing import TYPE_CHECKING, Final, NoReturn, Self, cast
+from typing import TYPE_CHECKING, ClassVar, Final, NoReturn, Self, cast, overload
 
-from onecli._agent_env import DEFAULT_AGENT_HOME, check_home
 from onecli._errors import OneCLIApiError, OneCLIError
 from onecli._js import JS_SPACE_CLASS, js_length, js_trim
-from onecli._keys import assert_agent_credential, assert_connect_token, assert_owner_key
+from onecli._keys import assert_owner_key, assert_session_token, blank_is_empty, is_text
+from onecli._lifetime import MAX_TTL_SECONDS
 from onecli._retry import DEFAULT_MAX_RETRIES
-from onecli._sandbox_agent import SandboxAgent
+from onecli._session_env import DEFAULT_HOME, check_home
+from onecli._sync import _io
+from onecli._sync._agent_session import (
+    SandboxSession,
+    end_own_session,
+    own_ender,
+)
 from onecli._sync._http import Http
+from onecli._sync._io import Lock
 from onecli._sync._resources import (
+    AccessRequests,
     Activities,
-    Agents,
+    AgentSessions,
     Approvals,
-    Items,
     Keys,
     OrgRules,
+    Services,
     Vaults,
-    create_agent,
     paginate,
 )
-from onecli._sync._signup import AgentSignup, start_signup
-from onecli._url import parse_http_url
+from onecli._sync._session_request import AgentSessionRequest, start_session_request
 from onecli._wire import (
     DEFAULT_TIMEOUT,
     DEFAULT_URL,
     ResponseHook,
     Secret,
+    check_wait,
     decode,
-    form_query,
     seg,
 )
 from onecli.types import (
-    AgentCheck,
-    AgentCheckUnknown,
-    AgentItem,
-    AgentItemRequest,
-    AgentRuntime,
-    AgentSelf,
-    CreatedAgent,
+    AccessRequest,
+    AgentSessionSelf,
     Health,
-    KeptAgent,
+    OwnService,
     Page,
+    SessionCheck,
+    SessionCheckUnknown,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from datetime import datetime
     from types import TracebackType
 
     import httpx2
 
-__all__ = ["OneCLI", "OneCLIAgent"]
+__all__ = ["OneCLI", "OneCLIAgentSession"]
 
-# A service name or host, as `onecli request` takes it.
-_SERVICE_RE: Final = re.compile(r"[a-z0-9][a-z0-9._-]{0,99}")
-# An app id as the registry writes it (github, google-calendar): no dot.
-_APP_ID_RE: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
-_ID_RE: Final = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _METHOD_RE: Final = re.compile(r"[A-Za-z]{1,16}")
 # JavaScript's /^https?:\/\/[^\s/?#]+/i: ASCII letters in either case, its own spaces.
 _CHECK_URL_RE: Final = re.compile(rf"[Hh][Tt][Tt][Pp][Ss]?://[^{JS_SPACE_CLASS}/?#]+")
 _MAX_CHECK_URL: Final = 8192
 _UNAVAILABLE: Final = 503
+_TOO_MANY: Final = 429
+# How often wait_for_request reads the request, and how long it waits unless
+# told otherwise: 15 minutes, as `onecli request` does.
+_REQUEST_POLL_MS: Final = 3_000
+_REQUEST_WAIT_SECONDS: Final = 900.0
+_SERVICE_MAX: Final = 255
+_MORE_SECONDS_MIN: Final = 60
+_REASON_MAX: Final = 500
+_PENDING: Final = "pending"
 
 
 def _env(name: str) -> str | None:
@@ -75,56 +81,71 @@ def _env(name: str) -> str | None:
     return None if value is None or value == "" else value
 
 
-def _field(value: object, name: str) -> object:
-    """A key of a JSON object, or None when the value is not an object."""
-    return cast("dict[str, object]", value).get(name) if isinstance(value, dict) else None
-
-
 def _setting(*values: str | None, default: str) -> str:
     """The first value given, as node-sdk's ``??`` picks it: an empty string counts."""
     return next((v for v in values if v is not None), default)
 
 
-class OneCLIAgent:
-    """The agent part: what an agent can do with its own credential.
+class OneCLIAgentSession:
+    """An agent session's own part: what an agent can do with its session's token.
 
-    It sees the items of its own vault, never a value, and nothing else. Close
-    it with ``close()`` or ``with`` when done.
+    It sees the services the session was given, never a value. It can ask a
+    person for one more service or for more time, and it can end itself. It
+    can never start, change or extend a session. Close it with ``close()``
+    or ``with`` when done: closing does not end the session.
     """
 
     def __init__(
         self,
         *,
-        credential: str | None = None,
+        token: str | None = None,
         url: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
         on_response: ResponseHook | None = None,
         http_client: httpx2.Client | None = None,
     ) -> None:
-        """The agent part.
+        """The session's own part.
 
-        ``credential`` falls back to ``ONECLI_AGENT_CREDENTIAL``; ``url`` to
+        ``token`` falls back to ``ONECLI_AGENT_TOKEN``. ``url`` falls back to
         ``ONECLI_URL``, ``ONECLI_API_HOST``, then ``https://api.onecli.sh``.
         The other settings are the owner part's (see :class:`OneCLI`).
         """
-        given = _setting(credential, _env("ONECLI_AGENT_CREDENTIAL"), default="")
-        assert_agent_credential(given)
+        # The token goes into a Secret at once and its plain name is dropped: a
+        # traceback can show a frame's values. One that is not a str (bytes,
+        # say) is refused here, after its name is dropped, and never read.
+        given = None if token is None or is_text(token) else type(token).__name__
+        secret = Secret(
+            blank_is_empty(_setting(token, _env("ONECLI_AGENT_TOKEN"), default=""))
+            if given is None
+            else ""
+        )
+        del token
+        if given is not None:
+            msg = f"token must be a str, not {given}."
+            raise OneCLIError(msg)
+        assert_session_token(secret)
         base = _setting(url, _env("ONECLI_URL"), _env("ONECLI_API_HOST"), default=DEFAULT_URL)
         self._http = Http(
             base,
-            given,
+            secret,
             timeout=DEFAULT_TIMEOUT if timeout is None else timeout,
             max_retries=DEFAULT_MAX_RETRIES if max_retries is None else max_retries,
             on_response=on_response,
             http_client=http_client,
         )
-        self._credential = Secret(given)
+        self._token = secret
+        self._ended = False
+        self._lock = Lock()
 
-    def status(self, *, timeout: float | None = None, max_retries: int | None = None) -> AgentSelf:
-        """Which agent this is, its vault, and where its gateway is (``onecli status``)."""
-        data = self._http.json("GET", "/v2/agents/me", timeout=timeout, max_retries=max_retries)
-        return decode(AgentSelf, data)
+    def status(
+        self, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> AgentSessionSelf:
+        """Which session this is, its vault, its end date and its gateway (``onecli status``)."""
+        data = self._http.json(
+            "GET", "/v2/agent-sessions/me", timeout=timeout, max_retries=max_retries
+        )
+        return decode(AgentSessionSelf, data)
 
     def sandbox(
         self,
@@ -132,59 +153,58 @@ class OneCLIAgent:
         home: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> SandboxAgent:
-        """This agent, ready for a sandbox: ``env``, ``setup_command`` and ``allow_hosts``.
+    ) -> SandboxSession:
+        """This session, ready for a sandbox: ``env``, ``setup_command`` and ``allow_hosts``.
 
-        The same as ``agents.create`` gives a new agent, ``base_url`` too, for a
-        credential you already hold: from a sign-up, or stored earlier. One call
-        (``GET /v2/agents/me``), and everything the server sent is checked
-        before it answers. ``home`` is the folder in the sandbox for the
-        certificate files, default ``/tmp/onecli``.
+        The same as ``agent_sessions.create`` gives a new session, ``base_url``
+        too, for a token you already hold. One call
+        (``GET /v2/agent-sessions/me``), and everything the server sent is
+        checked before it answers. ``home`` is the folder in the sandbox for
+        the certificate files, default ``/tmp/onecli``.
         """
-        sandbox_home = check_home(DEFAULT_AGENT_HOME if home is None else home)
+        sandbox_home = check_home(DEFAULT_HOME if home is None else home)
         me = self.status(timeout=timeout, max_retries=max_retries)
-        agent = SandboxAgent(
-            agent_id=getattr(me, "id", ""),
+        session = SandboxSession(
+            session_id=getattr(me, "id", ""),
             name=getattr(me, "name", ""),
             vault_id=getattr(getattr(me, "vault", None), "id", ""),
-            runtime=getattr(me, "runtime", None),
-            provider=getattr(me, "provider", None),
             expires_at=getattr(me, "expires_at", None),
             gateway=getattr(me, "gateway", None),
-            credential=self._credential.reveal(),
+            token=self._token,
             api_url=self._http.base_url,
             home=sandbox_home,
+            end=own_ender(self._http, self._token),
         )
-        # The credential is yours already, so nothing is lost by checking now:
-        # a bad answer fails here, not when the sandbox starts.
-        _ = agent.env
-        return agent
+        # The token is yours already, so nothing is lost by checking now: a
+        # bad answer fails here, not when the sandbox starts.
+        _ = session.env
+        return session
 
-    def items(
+    def services(
         self,
         *,
         limit: int | None = None,
         cursor: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> Page[AgentItem]:
-        """One page of what this agent can use (``onecli items``). Never a value."""
+    ) -> Page[OwnService]:
+        """One page of what this session can use (``onecli services``). Never a value."""
         data = self._http.json(
             "GET",
-            "/v2/agents/me/items",
+            "/v2/agent-sessions/me/services",
             query={"limit": limit, "cursor": cursor},
             timeout=timeout,
             max_retries=max_retries,
         )
-        return decode(Page[AgentItem], data)
+        return decode(Page[OwnService], data)
 
-    def iterate_items(
+    def iterate_services(
         self, *, timeout: float | None = None, max_retries: int | None = None
-    ) -> Iterator[AgentItem]:
-        """Every item this agent can use, page by page."""
+    ) -> Iterator[OwnService]:
+        """Every service this session can use, page by page."""
 
-        def load(cursor: str | None) -> Page[AgentItem]:
-            return self.items(cursor=cursor, timeout=timeout, max_retries=max_retries)
+        def load(cursor: str | None) -> Page[OwnService]:
+            return self.services(cursor=cursor, timeout=timeout, max_retries=max_retries)
 
         return paginate(load)
 
@@ -195,10 +215,17 @@ class OneCLIAgent:
         *,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> AgentCheck | AgentCheckUnknown:
+    ) -> SessionCheck | SessionCheckUnknown:
         """Ask what would happen to one call, without sending it (``onecli check``).
 
-        When the server cannot tell (503), the answer is ``decision="unknown"``.
+        ``decision`` is ``no_service`` when the call would go out with no
+        credential, and ``code`` then says why. ``not_in_session``: the vault
+        has a service for it that the session was not given, ``service.id``
+        names it, and ``request(service=...)`` asks for it.
+        ``permission_not_set`` or ``permission_never``: the session has the
+        service, and only a person can change what agents may do with it.
+        When the server cannot tell (503), the answer is
+        ``decision="unknown"``.
         """
         if not _METHOD_RE.fullmatch(method):
             msg = "check: the method must be letters only, like GET."
@@ -209,7 +236,7 @@ class OneCLIAgent:
         try:
             data = self._http.json(
                 "POST",
-                "/v2/agents/me/check",
+                "/v2/agent-sessions/me/check",
                 body={"method": method.upper(), "url": url},
                 timeout=timeout,
                 max_retries=max_retries,
@@ -217,73 +244,168 @@ class OneCLIAgent:
         except OneCLIApiError as error:
             if error.status_code != _UNAVAILABLE:
                 raise
-            return AgentCheckUnknown(decision="unknown", reason=error.reason)
-        return decode(AgentCheck, data)
+            return SessionCheckUnknown(decision="unknown", reason=error.reason)
+        return decode(SessionCheck, data)
+
+    @overload
+    def request(
+        self,
+        *,
+        service: str,
+        more_seconds: None = None,
+        reason: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> AccessRequest: ...
+
+    @overload
+    def request(
+        self,
+        *,
+        more_seconds: int,
+        service: None = None,
+        reason: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> AccessRequest: ...
 
     def request(
-        self, service: str, *, timeout: float | None = None, max_retries: int | None = None
-    ) -> AgentItemRequest:
-        """A link for this agent's person to add an item for ``service`` to its vault.
+        self,
+        *,
+        service: str | None = None,
+        more_seconds: int | None = None,
+        reason: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> AccessRequest:
+        """Ask this session's person for one more service, or for more time.
 
-        The same link ``onecli request`` prints. For an app id (no dot, like
-        ``github``) it opens that app's connect step, and names this agent so
-        the account connected there is switched on for it, as the gateway's
-        ``connect_url`` does. For a host it opens the vault. It never asks for
-        a key.
+        Give exactly one: ``service`` is a service's id, an app's id (like
+        ``github``) or a host, and ``more_seconds`` is how much longer the
+        session should run, 60 seconds to 90 days. ``reason`` is shown to
+        the person as plain text, 500 characters at most. Show them the
+        answer's ``url``, then follow it with ``wait_for_request``. Asking
+        for the same thing again while the first request waits answers the
+        first one. It never asks for a key, and a person answers it: the
+        session cannot.
+
+        Sent once, or again only when the server was too busy to start it
+        (429): the server takes no Idempotency-Key here.
         """
-        name = js_trim(service).lower()
-        if not _SERVICE_RE.fullmatch(name):
-            msg = "request: use a service name like github or a host like api.example.com."
+        wanted = js_trim(service) if isinstance(service, str) else None
+        if (wanted is None) == (more_seconds is None):
+            msg = "request: ask for a service or for more_seconds, and not both."
             raise OneCLIError(msg)
-        me = self.status(timeout=timeout, max_retries=max_retries)
-        vault = getattr(me, "vault", None)
-        vault_id = getattr(vault, "id", None)
-        if not isinstance(vault_id, str) or not _ID_RE.fullmatch(vault_id):
-            msg = "The server's vault id is not safe to use."
-            raise OneCLIError(msg)
-        path = f"/w/{seg(vault_id)}"
-        if _APP_ID_RE.fullmatch(name):
-            pairs = [("connect", name), ("source", "agent")]
-            agent_name = getattr(me, "name", None)
-            agent_id = getattr(me, "id", None)
-            if isinstance(agent_name, str) and agent_name:
-                pairs.append(("agent_name", agent_name))
-            if isinstance(agent_id, str) and agent_id:
-                pairs.append(("agent_id", agent_id))
-            path += f"/connections?{form_query(pairs)}"
-        origin = self._app_origin(timeout=timeout, max_retries=max_retries)
-        vault_name = getattr(vault, "name", None)
-        return AgentItemRequest(
-            service=name,
-            vaultId=vault_id,
-            path=path,
-            url=None if origin is None else origin + path,
-            message=(
-                f"Ask your person to add an item for {name} to the vault {vault_name}. "
-                "Do not ask for a key."
-            ),
-        )
-
-    def _app_origin(self, *, timeout: float | None, max_retries: int | None) -> str | None:
-        """The dashboard's address, from the server's public instance answer. None when unknown."""
-        try:
-            data = self._http.json(
-                "GET", "/v1/instance", anonymous=True, timeout=timeout, max_retries=max_retries
+        if wanted is not None and not 0 < js_length(wanted) <= _SERVICE_MAX:
+            msg = (
+                "request: name a service by its id, an app like github or a host "
+                "like api.example.com."
             )
-        except OneCLIError:
-            return None
-        raw = _field(_field(data, "origins"), "external")
-        if not isinstance(raw, str):
-            return None
-        url = parse_http_url(raw.rstrip("/"))
-        if url is None or url.has_userinfo or url.has_query or url.has_fragment:
-            return None
-        if url.path != "/":
-            return None
-        return url.origin
+            raise OneCLIError(msg)
+        if more_seconds is not None and (
+            type(more_seconds) is not int
+            or not _MORE_SECONDS_MIN <= more_seconds <= MAX_TTL_SECONDS
+        ):
+            msg = (
+                "request: more_seconds must be a whole number of seconds from "
+                f"{_MORE_SECONDS_MIN} to {MAX_TTL_SECONDS} (90 days)."
+            )
+            raise OneCLIError(msg)
+        said = cast("object", reason)
+        if said is not None and not (isinstance(said, str) and 0 < js_length(said) <= _REASON_MAX):
+            msg = "request: the reason must be 1 to 500 characters, or left out."
+            raise OneCLIError(msg)
+        body: dict[str, object] = (
+            {"moreSeconds": more_seconds} if wanted is None else {"service": wanted}
+        )
+        if reason is not None:
+            body["reason"] = reason
+        data = self._http.json(
+            "POST", "/v2/access-requests", body=body, timeout=timeout, max_retries=max_retries
+        )
+        return decode(AccessRequest, data)
+
+    def get_request(
+        self, request_id: str, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> AccessRequest:
+        """One of this session's own access requests, with its state."""
+        data = self._http.json(
+            "GET",
+            f"/v2/access-requests/{seg(request_id)}",
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return decode(AccessRequest, data)
+
+    def wait_for_request(
+        self,
+        request_id: str,
+        *,
+        timeout_seconds: float | None = None,
+    ) -> AccessRequest:
+        """Read an access request every 3 seconds until a person has answered it.
+
+        Answers the request once its ``status`` is no longer ``pending``, or
+        as it is, still ``pending``, when ``timeout_seconds`` (default 900, as
+        ``onecli request``) has passed. It never raises for ``denied`` or
+        ``expired``: read ``status``. A read the server was too busy for
+        (429) waits as long as the server says and goes on, and any other
+        failure is raised. Each read uses the client's own ``timeout`` and
+        ``max_retries``.
+        Cancel the call to stop waiting sooner.
+        """
+        seconds = check_wait(
+            _REQUEST_WAIT_SECONDS if timeout_seconds is None else timeout_seconds,
+            "wait_for_request: timeout_seconds",
+        )
+        # Read here, not bound at import, so a test can hand in its own clock.
+        clock = _io.REAL_CLOCK
+        deadline = clock.now() + seconds * 1000
+        poll_every_ms = float(_REQUEST_POLL_MS)
+        while True:
+            found: AccessRequest | None = None
+            try:
+                found = self.get_request(request_id)
+            except OneCLIApiError as error:
+                # Too many reads: wait as long as the server says, and go on.
+                if error.status_code != _TOO_MANY:
+                    raise
+                poll_every_ms = max(poll_every_ms, (error.retry_after or 0) * 1000.0)
+            else:
+                if getattr(found, "status", None) != _PENDING:
+                    return found
+            left = deadline - clock.now()
+            if left <= 0:
+                if found is not None:
+                    return found
+                msg = "The wait for the access request ended before the server answered a read."
+                raise OneCLIError(msg)
+            clock.sleep(min(poll_every_ms, left))
+
+    def end(self, *, timeout: float | None = None, max_retries: int | None = None) -> None:
+        """End this session.
+
+        Its token stops working at once for new requests. A connection already
+        open stops on its next request. Everything else the session has open
+        is closed: a response still streaming, a WebSocket, a tunnel, a
+        database connection. Closing starts within 10 seconds, or within 70
+        seconds if the gateway could not be told. A response still streaming
+        arrives broken, not whole. One that ends within a second of starting
+        may still arrive whole. A database statement in flight is cancelled.
+
+        Safe to call twice, and a session that is already over counts as done.
+        A paused session is not over: this raises its 401 ``session_paused``.
+        A server that does not know the token raises too: it cannot say the
+        session ended.
+        """
+        with self._lock:
+            if self._ended:
+                return
+            end_own_session(self._http, timeout=timeout, max_retries=max_retries)
+            self._ended = True
 
     def close(self) -> None:
-        """Close the connection pool, unless you gave it."""
+        """Close the connection pool, unless you gave it. The session is not ended."""
         self._http.close()
 
     def __enter__(self) -> Self:
@@ -298,24 +420,27 @@ class OneCLIAgent:
         self.close()
 
     def __repr__(self) -> str:
-        return f"{type(self).__name__}(url={self._http.base_url!r})"
+        # Read with a default: a traceback can print a client whose making was refused.
+        http: Http | None = getattr(self, "_http", None)
+        return f"{type(self).__name__}(url={None if http is None else http.base_url!r})"
 
     def __reduce__(self) -> NoReturn:
-        msg = "A OneCLI client cannot be pickled: it holds a credential."
+        msg = "A OneCLI client cannot be pickled: it holds a token."
         raise TypeError(msg)
 
 
 class OneCLI:
     """The owner part: made with a managing key.
 
-    It manages vaults, their items, agents and approvals on ``/v2``.
-    ``OneCLI.agent()`` makes the agent part. Close it with ``close()``
-    or ``with`` when done.
+    It manages vaults, their services, agent sessions, access requests and
+    approvals on ``/v2``. ``OneCLI.agent_session()`` makes a session's
+    own part. Close it with ``close()`` or ``with`` when done.
     """
 
     vaults: Vaults
-    items: Items
-    agents: Agents
+    services: Services
+    agent_sessions: AgentSessions
+    access_requests: AccessRequests
     approvals: Approvals
     keys: Keys
     org_rules: OrgRules
@@ -334,119 +459,67 @@ class OneCLI:
         """The owner part.
 
         Args:
-            key: A managing key (``oc_key_...``) or an older API key. Falls back
-                to ``ONECLI_API_KEY``. An agent credential or a connect token is
-                refused.
+            key: A managing key (``oc_key_...``) or an older API key
+                (``oc_...``). Falls back to ``ONECLI_API_KEY``. An agent session's token is refused.
             url: The API's base URL. Falls back to ``ONECLI_URL``, then
                 ``https://api.onecli.sh``.
             timeout: Seconds one try of a call may take. Default 10.
             max_retries: How often a call that failed is tried again, when
                 trying again is safe. Default 2; 0 turns it off. A call that
-                could do its work twice, such as ``agents.create``, is tried
-                again only when the server was too busy to start it (429).
-            on_response: Called after every answer, a retried one too, with a
-                :class:`ResponseInfo`: the method, the path, the status, the
-                request id, the try's number and how long it took. Never a
+                could do its work twice, such as ``agent_sessions.create``, is
+                tried again only when the server was too busy to start it (429).
+            on_response: Called after every try with a :class:`ResponseInfo`:
+                the method, the path, the status (None when no answer came),
+                the request id, the try's number and how long it took. Never a
                 header or a body, so no secret passes through it. What it
                 raises is ignored.
             http_client: An ``httpx2.Client`` of your own, for proxies or
                 certificates. It stays yours to close.
         """
-        given = _setting(key, _env("ONECLI_API_KEY"), default="")
-        assert_owner_key(given)
+        # The key goes into a Secret at once and its plain name is dropped: a
+        # traceback can show a frame's values. One that is not a str (bytes,
+        # say) is refused here, after its name is dropped, and never read.
+        given = None if key is None or is_text(key) else type(key).__name__
+        secret = Secret(
+            blank_is_empty(_setting(key, _env("ONECLI_API_KEY"), default=""))
+            if given is None
+            else ""
+        )
+        del key
+        if given is not None:
+            msg = f"key must be a str, not {given}."
+            raise OneCLIError(msg)
+        assert_owner_key(secret)
         base = _setting(url, _env("ONECLI_URL"), default=DEFAULT_URL)
         self._http = Http(
             base,
-            given,
+            secret,
             timeout=DEFAULT_TIMEOUT if timeout is None else timeout,
             max_retries=DEFAULT_MAX_RETRIES if max_retries is None else max_retries,
             on_response=on_response,
             http_client=http_client,
         )
         self.vaults = Vaults(self._http)
-        self.items = Items(self._http)
-        self.agents = Agents(self._http)
+        self.services = Services(self._http)
+        self.agent_sessions = AgentSessions(self._http)
+        self.access_requests = AccessRequests(self._http)
         self.approvals = Approvals(self._http)
         self.keys = Keys(self._http)
         self.org_rules = OrgRules(self._http)
         self.activity = Activities(self._http)
 
-    @staticmethod
-    def agent(
-        *,
-        credential: str | None = None,
-        url: str | None = None,
-        timeout: float | None = None,
-        max_retries: int | None = None,
-        on_response: ResponseHook | None = None,
-        http_client: httpx2.Client | None = None,
-    ) -> OneCLIAgent:
-        """The agent part, with the agent's credential or ONECLI_AGENT_CREDENTIAL."""
-        return OneCLIAgent(
-            credential=credential,
-            url=url,
-            timeout=timeout,
-            max_retries=max_retries,
-            on_response=on_response,
-            http_client=http_client,
-        )
+    agent_session: ClassVar[type[OneCLIAgentSession]] = OneCLIAgentSession
+    """An agent session's own part, with the session's token or ONECLI_AGENT_TOKEN.
+
+    The class itself, so no frame of the SDK holds the token under a plain
+    name while it is checked.
+    """
 
     @staticmethod
-    def connect(
-        connect_token: str,
+    def request_session(
         *,
         name: str | None = None,
-        runtime: AgentRuntime | None = None,
-        expires_at: datetime | str | None = None,
-        held_credential: str | None = None,
-        replace: bool | None = None,
-        url: str | None = None,
-        timeout: float | None = None,
-        max_retries: int | None = None,
-        on_response: ResponseHook | None = None,
-        http_client: httpx2.Client | None = None,
-    ) -> CreatedAgent | KeptAgent:
-        """Connect an agent with a vault's connect token, as ``onecli connect`` does.
-
-        The vault is the token's. A new agent comes with its credential once.
-        With ``held_credential`` for an agent on the same vault, that agent
-        comes back with no credential; ``replace`` moves one from another vault.
-        ``url`` falls back to ``ONECLI_URL``, ``ONECLI_API_HOST``, then
-        ``https://api.onecli.sh``.
-        """
-        assert_connect_token(connect_token)
-        base = _setting(url, _env("ONECLI_URL"), _env("ONECLI_API_HOST"), default=DEFAULT_URL)
-        http = Http(
-            base,
-            connect_token,
-            timeout=DEFAULT_TIMEOUT if timeout is None else timeout,
-            max_retries=DEFAULT_MAX_RETRIES if max_retries is None else max_retries,
-            on_response=on_response,
-            http_client=http_client,
-        )
-        body: dict[str, object] = {}
-        if name is not None:
-            body["name"] = name
-        if runtime is not None:
-            body["runtime"] = runtime
-        try:
-            return create_agent(
-                http,
-                body=body,
-                expires_at=expires_at,
-                held_credential=held_credential,
-                replace=replace,
-                timeout=None,
-                max_retries=None,
-            )
-        finally:
-            http.close()
-
-    @staticmethod
-    def sign_up(
-        *,
-        name: str | None = None,
-        runtime: AgentRuntime | None = None,
+        runtime: str | None = None,
         kind: str | None = None,
         home: str | None = None,
         url: str | None = None,
@@ -454,23 +527,26 @@ class OneCLI:
         max_retries: int | None = None,
         on_response: ResponseHook | None = None,
         http_client: httpx2.Client | None = None,
-    ) -> AgentSignup:
-        """Start an agent sign-up, with no key, as ``onecli connect`` with no token does.
+    ) -> AgentSessionRequest:
+        """Ask a person to start an agent session, with no key.
 
-        Show your person ``verification_url`` and ``user_code``. They sign in,
-        type the code, pick a vault and approve, and ``wait()`` answers the
-        agent with its credential, once. Nothing here decides what the agent
-        may use: the person picks the vault. ``home`` is the folder in the
-        sandbox for the certificate files, default ``/tmp/onecli``. ``url``
-        falls back to ``ONECLI_URL``, ``ONECLI_API_HOST``, then
+        As ``onecli connect`` with no token does. Show your person
+        ``verification_url`` and ``user_code`` together. They sign in, check
+        that the page shows the code (or type it, if they opened the page
+        without the link), pick a vault and its services, and approve. Then
+        ``wait()`` answers the session with its token, once. Nothing here
+        decides what the session may use: the person does. ``name``,
+        ``runtime`` and ``kind`` are labels only. ``home`` is the folder in
+        the sandbox for the certificate files, default ``/tmp/onecli``.
+        ``url`` falls back to ``ONECLI_URL``, ``ONECLI_API_HOST``, then
         ``https://api.onecli.sh``.
 
         Sent once, or again only when the server was too busy to start it
-        (429): a second try could start a second sign-up.
+        (429): a second try could start a second request.
         """
-        sandbox_home = check_home(DEFAULT_AGENT_HOME if home is None else home)
+        sandbox_home = check_home(DEFAULT_HOME if home is None else home)
         base = _setting(url, _env("ONECLI_URL"), _env("ONECLI_API_HOST"), default=DEFAULT_URL)
-        return start_signup(
+        return start_session_request(
             name=name,
             runtime=runtime,
             kind=kind,
@@ -480,6 +556,17 @@ class OneCLI:
             max_retries=DEFAULT_MAX_RETRIES if max_retries is None else max_retries,
             on_response=on_response,
             http_client=http_client,
+        )
+
+    def skill(self, *, timeout: float | None = None, max_retries: int | None = None) -> str:
+        """The OneCLI skill for agents, as markdown.
+
+        A short page that tells an agent what OneCLI is, how to call an API
+        through the gateway, and what to do when a call is held. The same text
+        for every caller. Needs no key.
+        """
+        return self._http.text(
+            "GET", "/v2/skill", anonymous=True, timeout=timeout, max_retries=max_retries
         )
 
     def health(self, *, timeout: float | None = None, max_retries: int | None = None) -> Health:
@@ -505,7 +592,9 @@ class OneCLI:
         self.close()
 
     def __repr__(self) -> str:
-        return f"{type(self).__name__}(url={self._http.base_url!r})"
+        # Read with a default: a traceback can print a client whose making was refused.
+        http: Http | None = getattr(self, "_http", None)
+        return f"{type(self).__name__}(url={None if http is None else http.base_url!r})"
 
     def __reduce__(self) -> NoReturn:
         msg = "A OneCLI client cannot be pickled: it holds a key."

@@ -6,7 +6,7 @@ instead and are raised as :class:`onecli.OneCLIApiError`.
 Agent requests reach providers through the gateway, so these bodies arrive on
 ordinary HTTP responses inside agent code. Most carry ``x-should-retry:
 false``: an unchanged retry will not succeed, and the fix is the one the body
-names (add the connection header, attach the credential, open the URL).
+names (add the service header, ask for the service, open the URL).
 """
 
 from __future__ import annotations
@@ -14,35 +14,42 @@ from __future__ import annotations
 from typing import Final, Literal, NotRequired, TypedDict, cast
 
 __all__ = [
-    "CONNECTIONS_HEADER",
-    "CONNECTION_ID_HEADER",
     "GATEWAY_ERROR_CODES",
-    "AccessRestrictedError",
-    "AppNotConnectedError",
+    "SERVICES_HEADER",
+    "SERVICE_ID_HEADER",
+    "AppUnavailableError",
+    "ApprovalNoLongerValidError",
     "ApprovalStoreUnavailableError",
     "BadGatewayError",
     "BlockedByDefaultPolicyError",
     "BlockedByPolicyError",
     "CleartextRefusedError",
-    "ConnectionHostMismatchError",
-    "ConnectionNeedsReconnectError",
-    "ConnectionNotFoundError",
-    "CredentialNotFoundError",
+    "CommitTrailerFailedError",
     "CredentialUnavailableError",
+    "CreditsExhaustedError",
     "DestinationLookupTimeoutError",
     "DestinationNotAllowedError",
-    "GatewayConnectionChoice",
     "GatewayError",
     "GatewayRestartingError",
+    "GatewayServiceChoice",
     "GithubOrgAccessRequiredError",
     "InvalidProxyTargetError",
     "ManualApprovalDeniedError",
     "MethodOverrideRefusedError",
-    "MultipleConnectionsError",
-    "MultipleProvidersError",
+    "MultipleServicesError",
+    "NoServiceError",
+    "NotInSessionError",
+    "PermissionNeverError",
+    "PermissionNotSetError",
     "ProxyNotServedError",
     "RateLimitedError",
     "ResolutionFailedError",
+    "ResourceAccessDeniedError",
+    "ServiceHostMismatchError",
+    "ServiceNeedsReconnectError",
+    "ServiceNotFoundError",
+    "SessionOverError",
+    "SessionPausedError",
     "ThrottledError",
     "UnauthenticatedError",
     "UpstreamTimeoutError",
@@ -52,99 +59,144 @@ __all__ = [
 ]
 
 
-class GatewayConnectionChoice(TypedDict):
-    """One connectable account, as listed in disambiguation answers and ``x-onecli-connections``."""
+class GatewayServiceChoice(TypedDict):
+    """One service of the session, as listed in disambiguation answers and ``x-onecli-services``."""
 
     id: str
     label: str | None
     provider: str
+    """The service's app."""
     display_name: str | None
     host: NotRequired[str]
-    """The host the account's credential is bound to. Only for providers that bind one."""
+    """The host the service's credential is bound to. Only for apps that bind one."""
 
 
-CONNECTION_ID_HEADER: Final = "x-onecli-connection-id"
-"""Request header naming which account a proxied request should use."""
+SERVICE_ID_HEADER: Final = "x-onecli-service-id"
+"""Request header naming which service a proxied request should use."""
 
-CONNECTIONS_HEADER: Final = "x-onecli-connections"
-"""Response header listing the available accounts on forwarded answers.
+SERVICES_HEADER: Final = "x-onecli-services"
+"""Response header listing the session's services for the host, on forwarded answers.
 
-A JSON array of :class:`GatewayConnectionChoice`.
+A JSON array of :class:`GatewayServiceChoice`.
 """
 
 
-class MultipleConnectionsError(TypedDict):
-    """409: two or more accounts of the same app could serve the request.
+class MultipleServicesError(TypedDict):
+    """409: two or more of the session's services could serve the request.
 
-    Send the same request again with :data:`CONNECTION_ID_HEADER` set to one
-    of the listed ``connections[].id``.
+    Several accounts of one app, or several apps on one path. Send the same
+    request again with :data:`SERVICE_ID_HEADER` set to one of the listed
+    ``services[].id``.
     """
 
-    error: Literal["multiple_connections"]
+    error: Literal["multiple_services"]
     message: str
-    connections: list[GatewayConnectionChoice]
+    services: list[GatewayServiceChoice]
     header: str
     example: str
 
 
-class MultipleProvidersError(TypedDict):
-    """409: accounts of different apps both match the request. Retry as for multiple_connections."""
+class ServiceNotFoundError(TypedDict):
+    """404: the id sent in :data:`SERVICE_ID_HEADER` names no service of the session.
 
-    error: Literal["multiple_providers"]
-    message: str
-    connections: list[GatewayConnectionChoice]
-    header: str
-    example: str
-
-
-class ConnectionNotFoundError(TypedDict):
-    """404: the id sent in :data:`CONNECTION_ID_HEADER` names no available connection.
-
-    It is stale or removed. Pick again from ``connections``.
+    It is stale or removed. Pick again from ``services``. An empty list means
+    the session has no service for this host: send the request without the
+    header.
     """
 
-    error: Literal["connection_not_found"]
+    error: Literal["service_not_found"]
     message: str
-    connections: list[GatewayConnectionChoice]
+    services: list[GatewayServiceChoice]
     header: str
 
 
-class ConnectionHostMismatchError(TypedDict):
-    """421: the request went to a host none of the agent's accounts is bound to.
+class ServiceHostMismatchError(TypedDict):
+    """421: the request went to a host none of the session's services is bound to.
 
     Send it to the bound host instead.
     """
 
-    error: Literal["connection_host_mismatch"]
+    error: Literal["service_host_mismatch"]
     message: str
     requested_host: str
     provider: str
-    connections: list[GatewayConnectionChoice]
+    services: list[GatewayServiceChoice]
     header: str
 
 
-class ConnectionNeedsReconnectError(TypedDict):
-    """401: the provider rejected the connection's saved login. ``connect_url`` reconnects it."""
+class ServiceNeedsReconnectError(TypedDict):
+    """401: the provider rejected the service's saved login. ``connect_url`` reconnects it."""
 
-    error: Literal["connection_needs_reconnect"]
+    error: Literal["service_needs_reconnect"]
     message: str
     provider: str
-    connection_id: str
+    service_id: str
     connect_url: str
 
 
-class AccessRestrictedError(TypedDict):
-    """401/403 (the upstream status is kept): the agent cannot use the credential for this host.
+class NotInSessionError(TypedDict):
+    """401/403 (the upstream status is kept): the vault has a service for this host.
 
-    ``manage_url`` opens the page that turns it on for the agent.
-    ``connect_url`` is set for apps, to connect another account.
+    The session does not include it. Run ``request_command`` to ask your
+    person for it, or call ``OneCLI.agent_session().request(service=...)``
+    with ``service_id``. ``manage_url`` opens the session's page, where a
+    person can add it.
     """
 
-    error: Literal["access_restricted"]
+    error: Literal["not_in_session"]
     message: str
     provider: str
+    service_id: str
+    request_command: str
     manage_url: str
+
+
+class PermissionNotSetError(TypedDict):
+    """401/403 (the upstream status is kept): the session has the service, with no permission set.
+
+    The vault has not said what agents may do with it, so the request went
+    out without it. Asking for the service again changes nothing:
+    ``manage_url`` opens the service's page, where a person sets it.
+    """
+
+    error: Literal["permission_not_set"]
+    message: str
+    provider: str
+    service_id: str
+    manage_url: str
+
+
+class PermissionNeverError(TypedDict):
+    """401/403 (the upstream status is kept): the vault never gives this service to agents.
+
+    The session has the service, but the vault is set to never give it to
+    agents, so the request went out without it. It was not blocked. Only a
+    person can change that, at ``manage_url``.
+    """
+
+    error: Literal["permission_never"]
+    message: str
+    provider: str
+    service_id: str
+    manage_url: str
+
+
+class NoServiceError(TypedDict):
+    """401/403 (the upstream status is kept): the vault has nothing for this host.
+
+    Run ``request_command`` to ask your person for it. For a known app,
+    ``provider`` and ``connect_url`` are set. For any other host, ``path``
+    and ``secret_url`` are.
+    """
+
+    error: Literal["no_service"]
+    message: str
+    hostname: str
+    request_command: str
+    provider: NotRequired[str]
+    path: NotRequired[str]
     connect_url: NotRequired[str]
+    secret_url: NotRequired[str]
 
 
 class CredentialUnavailableError(TypedDict):
@@ -156,33 +208,8 @@ class CredentialUnavailableError(TypedDict):
     error: Literal["credential_unavailable"]
     message: str
     provider: str
+    service_id: str
     manage_url: str
-
-
-class CredentialNotFoundError(TypedDict):
-    """401/403 (the upstream status is kept): no credential exists for the host.
-
-    ``secret_url`` is a ready-made create link.
-    """
-
-    error: Literal["credential_not_found"]
-    message: str
-    hostname: str
-    path: str
-    secret_url: str
-
-
-class AppNotConnectedError(TypedDict):
-    """401/403 (the upstream status is kept): no app is connected for this host.
-
-    ``provider`` is set for a known app, ``hostname`` for an unknown one.
-    """
-
-    error: Literal["app_not_connected"]
-    message: str
-    provider: NotRequired[str]
-    hostname: NotRequired[str]
-    connect_url: str
 
 
 class GithubOrgAccessRequiredError(TypedDict):
@@ -241,7 +268,10 @@ class MethodOverrideRefusedError(TypedDict):
 
 
 class RateLimitedError(TypedDict):
-    """429: a policy rule's rate limit was reached. Retry-After says when to retry."""
+    """429: a policy rule's rate limit was reached. Retry-After says when to retry.
+
+    The limit is counted for the vault, across its sessions, not for one session.
+    """
 
     error: Literal["rate_limited"]
     message: str
@@ -255,6 +285,20 @@ class ManualApprovalDeniedError(TypedDict):
     error: Literal["manual_approval_denied"]
     message: str
     reason: Literal["declined", "expired"]
+    approval_id: str
+
+
+class ApprovalNoLongerValidError(TypedDict):
+    """403: the request was approved, but it can no longer go out.
+
+    While it waited the session lost the service it uses, or the vault's
+    permissions changed to refuse it. Nothing was sent. Do not send it again
+    on your own: run ``onecli check`` to see what the call would do now, and
+    tell your person.
+    """
+
+    error: Literal["approval_no_longer_valid"]
+    message: str
     approval_id: str
 
 
@@ -312,6 +356,13 @@ class ResolutionFailedError(TypedDict):
     message: str
 
 
+class CommitTrailerFailedError(TypedDict):
+    """502: the commit could not be read to add the agent's trailer, so nothing was sent."""
+
+    error: Literal["commit_trailer_failed"]
+    message: str
+
+
 class BadGatewayError(TypedDict):
     """502: an error inside the gateway."""
 
@@ -334,7 +385,7 @@ class ProxyNotServedError(TypedDict):
 
 
 class UseTlsError(TypedDict):
-    """401/407: the agent credential was sent in plain text to a gateway that takes TLS only.
+    """401/407: the session's token was sent in plain text to a gateway that takes TLS only.
 
     Use the https proxy URL.
     """
@@ -344,29 +395,98 @@ class UseTlsError(TypedDict):
 
 
 class UnauthenticatedError(TypedDict):
-    """401: no agent credential, or one that did not check out."""
+    """401: no session token, or one that did not check out.
+
+    Also a paused, ended or expired session.
+    """
 
     error: Literal["unauthenticated"]
     message: str
 
 
+class SessionOverError(TypedDict):
+    """401: a call inside a connection that was accepted, whose session is over since.
+
+    The session ended or ran out. Nothing was sent, and the gateway closes the
+    connection. Do not retry with this token: start a new session.
+    """
+
+    error: Literal["session_over"]
+    message: str
+
+
+class SessionPausedError(TypedDict):
+    """401: a paused session's call that waited for approval, or on an open connection.
+
+    The person who started the session cannot use its vault now. Nobody ended
+    it. Nothing was sent, and the gateway closes the connection. Do not start
+    a new session: the same token works again when the person who started it
+    can use the vault again. A new connection of a paused session is refused
+    as any token that does not work (``unauthenticated``, or 407 from the
+    proxy).
+    """
+
+    error: Literal["session_paused"]
+    message: str
+
+
 class ThrottledError(TypedDict):
-    """429: too many refused credentials from this address. Retry-After says when."""
+    """429: too many refused tokens from this address. Retry-After says when."""
 
     error: Literal["throttled"]
     message: str
 
 
+class CreditsExhaustedError(TypedDict):
+    """429: the organization has used its credits for this period. Nothing was sent.
+
+    ``refills_on`` is the day they refill, and a person can upgrade at
+    ``upgrade_url``. Only the hosted gateway answers this.
+    """
+
+    error: Literal["credits_exhausted"]
+    message: str
+    limit: int
+    refills_on: str
+    upgrade_url: str
+
+
+class AppUnavailableError(TypedDict):
+    """403: the organization does not allow this app. Only an admin can change that.
+
+    The hosted gateway also says which call it refused.
+    """
+
+    error: Literal["app_unavailable"]
+    message: str
+    provider: NotRequired[str]
+    method: NotRequired[str]
+    host: NotRequired[str]
+    path: NotRequired[str]
+
+
+class ResourceAccessDeniedError(TypedDict):
+    """403: the call is outside what the session may reach on this service.
+
+    ``allowed`` lists what it may reach, when the gateway says.
+    """
+
+    error: Literal["resource_access_denied"]
+    message: str
+    allowed: NotRequired[list[str]]
+    detail: NotRequired[str]
+
+
 GatewayError = (
-    MultipleConnectionsError
-    | MultipleProvidersError
-    | ConnectionNotFoundError
-    | ConnectionHostMismatchError
-    | ConnectionNeedsReconnectError
-    | AccessRestrictedError
+    MultipleServicesError
+    | ServiceNotFoundError
+    | ServiceHostMismatchError
+    | ServiceNeedsReconnectError
+    | NotInSessionError
+    | PermissionNotSetError
+    | PermissionNeverError
+    | NoServiceError
     | CredentialUnavailableError
-    | CredentialNotFoundError
-    | AppNotConnectedError
     | GithubOrgAccessRequiredError
     | CleartextRefusedError
     | BlockedByPolicyError
@@ -374,6 +494,7 @@ GatewayError = (
     | MethodOverrideRefusedError
     | RateLimitedError
     | ManualApprovalDeniedError
+    | ApprovalNoLongerValidError
     | GatewayRestartingError
     | ApprovalStoreUnavailableError
     | DestinationNotAllowedError
@@ -382,25 +503,31 @@ GatewayError = (
     | UpstreamTimeoutError
     | ResolutionFailedError
     | BadGatewayError
+    | CommitTrailerFailedError
     | InvalidProxyTargetError
     | ProxyNotServedError
     | UseTlsError
     | UnauthenticatedError
+    | SessionOverError
+    | SessionPausedError
     | ThrottledError
+    | CreditsExhaustedError
+    | AppUnavailableError
+    | ResourceAccessDeniedError
 )
 """Any error body the gateway writes. Narrow it on ``error``."""
 
 GATEWAY_ERROR_CODES: Final = frozenset(
     {
-        "multiple_connections",
-        "multiple_providers",
-        "connection_not_found",
-        "connection_host_mismatch",
-        "connection_needs_reconnect",
-        "access_restricted",
+        "multiple_services",
+        "service_not_found",
+        "service_host_mismatch",
+        "service_needs_reconnect",
+        "not_in_session",
+        "permission_not_set",
+        "permission_never",
+        "no_service",
         "credential_unavailable",
-        "credential_not_found",
-        "app_not_connected",
         "github_org_access_required",
         "cleartext_refused",
         "blocked_by_policy",
@@ -408,6 +535,7 @@ GATEWAY_ERROR_CODES: Final = frozenset(
         "method_override_refused",
         "rate_limited",
         "manual_approval_denied",
+        "approval_no_longer_valid",
         "gateway_restarting",
         "approval_store_unavailable",
         "destination_not_allowed",
@@ -416,11 +544,17 @@ GATEWAY_ERROR_CODES: Final = frozenset(
         "upstream_timeout",
         "resolution_failed",
         "bad_gateway",
+        "commit_trailer_failed",
         "invalid_proxy_target",
         "proxy_not_served",
         "use_tls",
         "unauthenticated",
+        "session_over",
+        "session_paused",
         "throttled",
+        "credits_exhausted",
+        "app_unavailable",
+        "resource_access_denied",
     }
 )
 """Every ``error`` code of :data:`GatewayError`. A test keeps the two the same."""
@@ -438,8 +572,8 @@ def parse_gateway_error(body: object) -> GatewayError | None:
     response = httpx.get("https://gmail.googleapis.com/gmail/v1/users/me")
     if response.is_error:
         error = parse_gateway_error(response.json())
-        if error is not None and error["error"] == "multiple_connections":
-            # Send again with {CONNECTION_ID_HEADER: error["connections"][0]["id"]}.
+        if error is not None and error["error"] == "multiple_services":
+            # Send again with {SERVICE_ID_HEADER: error["services"][0]["id"]}.
             ...
     ```
     """

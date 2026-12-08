@@ -9,7 +9,7 @@ import pytest
 ENV_NAMES = (
     "ONECLI_API_KEY",
     "ONECLI_URL",
-    "ONECLI_AGENT_CREDENTIAL",
+    "ONECLI_AGENT_TOKEN",
     "ONECLI_API_HOST",
     "ONECLI_PROJECT_ID",
 )

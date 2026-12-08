@@ -1,40 +1,36 @@
 # Made from src/onecli/_async/_resources.py by scripts/gen_sync.py. Do not edit.
-"""The owner part's resources: vaults, items, agents, approvals, keys, rules, activity."""
+"""The owner part's resources.
+
+Vaults, services, agent sessions, access requests, approvals, keys, rules and activity.
+"""
 
 from __future__ import annotations
 
 import builtins
+import functools
+from collections.abc import Iterable
 from datetime import datetime
 from typing import TYPE_CHECKING, Final, Literal, TypeVar, cast, overload
 
-from onecli._agent_env import DEFAULT_AGENT_HOME, check_home
-from onecli._errors import OneCLIError
+from onecli._errors import OneCLIApiError, OneCLIError
 from onecli._js import js_prefix, js_trim
-from onecli._lifetime import iso_datetime, resolve_expiry
-from onecli._sync._connected_agent import ConnectedAgent
-from onecli._wire import NOT_GIVEN, NotGiven, decode, seg, to_wire
+from onecli._lifetime import iso_datetime, lifetime_fields
+from onecli._session_env import DEFAULT_HOME, check_home
+from onecli._sync._agent_session import AgentSession
+from onecli._wire import NOT_GIVEN, HiddenBody, NotGiven, Secret, decode, seg, to_wire
 from onecli.types import (
+    AccessRequest,
+    AccessRequestStatus,
     Activity,
     ActivityResult,
-    Agent,
-    AgentRuntime,
+    AgentSessionDetails,
+    AgentSessionSummary,
     ApprovalDecided,
     ApprovalDecision,
     ApprovalList,
-    ConnectToken,
-    CreatedAgent,
-    CreatedConnectToken,
-    CreatedOneUseConnectToken,
     InjectionConfig,
-    Item,
-    ItemDetails,
-    ItemPermissions,
-    ItemVersion,
-    ItemVersionRestored,
-    KeptAgent,
     Key,
     LlmProvider,
-    OneUseConnectToken,
     OrgRule,
     OrgRuleAction,
     OrgRuleCondition,
@@ -43,6 +39,13 @@ from onecli.types import (
     Page,
     PermissionLevel,
     RateLimitWindow,
+    Service,
+    ServiceDetails,
+    ServicePermissions,
+    ServiceVersion,
+    ServiceVersionRestored,
+    Source,
+    StartedAgentSession,
     ToolPermissionWrite,
     Usage,
     UsageDays,
@@ -56,16 +59,14 @@ if TYPE_CHECKING:
     from onecli._sync._io import PageLoader
 
 __all__ = [
+    "AccessRequests",
     "Activities",
-    "Agents",
+    "AgentSessions",
     "Approvals",
-    "ConnectTokens",
-    "Items",
     "Keys",
-    "OneUseConnectTokens",
     "OrgRules",
+    "Services",
     "Vaults",
-    "create_agent",
     "paginate",
 ]
 
@@ -73,11 +74,12 @@ _T = TypeVar("_T")
 
 # The longest text the server's vault search takes.
 _MAX_SEARCH: Final = 100
-
-
-def _has_key(value: object, key: str) -> bool:
-    """JavaScript's ``key in value`` for a parsed JSON answer."""
-    return isinstance(value, dict) and key in cast("dict[str, object]", value)
+_NOT_FOUND: Final = 404
+# A start is never sent again, so a lost answer may leave a session nobody holds.
+_START_LOST: Final = (
+    "The call may have run: a session may have started. Find it with "
+    'agent_sessions.list(q=name, status="live") and end it with agent_sessions.end(id).'
+)
 
 
 def _data_of(answer: object) -> object:
@@ -90,6 +92,15 @@ def _moment(value: datetime | str | None, name: str) -> str | None:
     if isinstance(value, datetime):
         return iso_datetime(value, name)
     return value
+
+
+def _services(services: object) -> object:
+    """``services`` for a body: ``"all"`` as it is, ids as a list, anything else left out."""
+    if isinstance(services, str):
+        return services
+    if isinstance(services, Iterable):
+        return builtins.list(cast("Iterable[object]", services))
+    return None
 
 
 def _if_match(version: int | None) -> dict[str, str] | None:
@@ -149,175 +160,11 @@ def _vault_by_name(
     return matches[0]
 
 
-def create_agent(
-    http: Http,
-    *,
-    body: dict[str, object],
-    expires_at: datetime | str | None,
-    held_credential: str | None,
-    replace: bool | None,
-    timeout: float | None,
-    max_retries: int | None,
-) -> CreatedAgent | KeptAgent:
-    """POST /v2/agents.
-
-    With ``held_credential`` the server may answer 200 with the agent the place
-    already holds (no credential) instead of making one.
-    """
-    sent = dict(body)
-    moment = _moment(expires_at, "expires_at")
-    if moment is not None:
-        sent["expiresAt"] = moment
-    if replace is not None:
-        sent["replace"] = replace
-    headers = {"OneCLI-Agent-Credential": held_credential} if held_credential else None
-    data = http.json(
-        "POST", "/v2/agents", body=sent, headers=headers, timeout=timeout, max_retries=max_retries
-    )
-    if _has_key(data, "credential"):
-        return decode(CreatedAgent, data)
-    return decode(KeptAgent, data)
-
-
-class ConnectTokens:
-    """A vault's connect token: the one command that connects agents from a sandbox."""
-
-    def __init__(self, http: Http) -> None:
-        self._http = http
-
-    def get(
-        self, vault_id: str, *, timeout: float | None = None, max_retries: int | None = None
-    ) -> ConnectToken:
-        """Whether the vault's connect command works. Never the token itself."""
-        data = self._http.json(
-            "GET",
-            f"/v2/vaults/{seg(vault_id)}/connect-token",
-            timeout=timeout,
-            max_retries=max_retries,
-        )
-        return decode(ConnectToken, data)
-
-    def create(
-        self, vault_id: str, *, timeout: float | None = None, max_retries: int | None = None
-    ) -> CreatedConnectToken:
-        """Make a new connect token (the old one stops).
-
-        Agents already connected stay connected. The token is in the answer once.
-        """
-        data = self._http.json(
-            "POST",
-            f"/v2/vaults/{seg(vault_id)}/connect-token",
-            timeout=timeout,
-            max_retries=max_retries,
-        )
-        return decode(CreatedConnectToken, data)
-
-    def disable(
-        self, vault_id: str, *, timeout: float | None = None, max_retries: int | None = None
-    ) -> None:
-        """Turn the vault's connect command off. Connected agents stay connected."""
-        self._http.json(
-            "DELETE",
-            f"/v2/vaults/{seg(vault_id)}/connect-token",
-            timeout=timeout,
-            max_retries=max_retries,
-        )
-
-
-class OneUseConnectTokens:
-    """A vault's one-use connect tokens: each connects one agent and then stops."""
-
-    def __init__(self, http: Http) -> None:
-        self._http = http
-
-    def list(
-        self,
-        vault_id: str,
-        *,
-        limit: int | None = None,
-        cursor: str | None = None,
-        timeout: float | None = None,
-        max_retries: int | None = None,
-    ) -> Page[OneUseConnectToken]:
-        """The one-use tokens of a vault that still work. Never a token itself."""
-        data = self._http.json(
-            "GET",
-            f"/v2/vaults/{seg(vault_id)}/connect-tokens",
-            query={"limit": limit, "cursor": cursor},
-            timeout=timeout,
-            max_retries=max_retries,
-        )
-        return decode(Page[OneUseConnectToken], data)
-
-    def iterate(
-        self, vault_id: str, *, timeout: float | None = None, max_retries: int | None = None
-    ) -> Iterator[OneUseConnectToken]:
-        """Every one-use token of a vault that still works, page by page."""
-
-        def load(cursor: str | None) -> Page[OneUseConnectToken]:
-            return self.list(vault_id, cursor=cursor, timeout=timeout, max_retries=max_retries)
-
-        return paginate(load)
-
-    def create(
-        self,
-        vault_id: str,
-        *,
-        name: str | None = None,
-        provider: str | None = None,
-        expires_in_minutes: int | None = None,
-        timeout: float | None = None,
-        max_retries: int | None = None,
-    ) -> CreatedOneUseConnectToken:
-        """Make a connect token that connects one agent and then stops.
-
-        It also stops by itself after ``expires_in_minutes`` (server default
-        15). The token is in the answer once: pass it to the place the agent
-        runs in and do not log it. The vault's standing connect token is not
-        changed. ``name`` and ``provider`` win over what the connecting place
-        sends.
-
-        This call sends no Idempotency-Key: the server refuses one here.
-        """
-        body = _body(name=name, provider=provider, expiresInMinutes=expires_in_minutes)
-        data = self._http.json(
-            "POST",
-            f"/v2/vaults/{seg(vault_id)}/connect-tokens",
-            body=body,
-            timeout=timeout,
-            max_retries=max_retries,
-        )
-        return decode(CreatedOneUseConnectToken, data)
-
-    def revoke(
-        self,
-        vault_id: str,
-        token_id: str,
-        *,
-        timeout: float | None = None,
-        max_retries: int | None = None,
-    ) -> None:
-        """Turn a one-use connect token off before it is used."""
-        self._http.json(
-            "DELETE",
-            f"/v2/vaults/{seg(vault_id)}/connect-tokens/{seg(token_id)}",
-            timeout=timeout,
-            max_retries=max_retries,
-        )
-
-
 class Vaults:
-    """Vaults: each holds items, and the agents connected to it use them."""
-
-    connect_token: ConnectTokens
-    """The vault's standing connect token."""
-    connect_tokens: OneUseConnectTokens
-    """The vault's one-use connect tokens."""
+    """Vaults: each holds services, and an agent session uses the ones it was given."""
 
     def __init__(self, http: Http) -> None:
         self._http = http
-        self.connect_token = ConnectTokens(http)
-        self.connect_tokens = OneUseConnectTokens(http)
 
     def list(
         self,
@@ -421,14 +268,48 @@ class Vaults:
     def delete(
         self, vault_id: str, *, timeout: float | None = None, max_retries: int | None = None
     ) -> None:
-        """Delete a vault with its items. Every agent on it is disconnected."""
+        """Delete a vault with its services. Every agent session on it ends."""
         self._http.json(
             "DELETE", f"/v2/vaults/{seg(vault_id)}", timeout=timeout, max_retries=max_retries
         )
 
+    def sources(
+        self,
+        vault_id: str,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> Page[Source]:
+        """One page of the password managers paired with a vault.
 
-class Items:
-    """Items: the API keys, LLM keys and apps in a vault. No answer ever holds a value."""
+        Their ids are what ``agent_sessions.create`` takes as ``source_ids``.
+        ``sessions_can_list`` says whether a session can list the source in
+        ``source_ids``.
+        """
+        data = self._http.json(
+            "GET",
+            f"/v2/vaults/{seg(vault_id)}/sources",
+            query={"limit": limit, "cursor": cursor},
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return decode(Page[Source], data)
+
+    def iterate_sources(
+        self, vault_id: str, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> Iterator[Source]:
+        """Every password manager paired with a vault, page by page."""
+
+        def load(cursor: str | None) -> Page[Source]:
+            return self.sources(vault_id, cursor=cursor, timeout=timeout, max_retries=max_retries)
+
+        return paginate(load)
+
+
+class Services:
+    """Services: the API keys, LLM keys and apps in a vault. No answer ever holds a value."""
 
     def __init__(self, http: Http) -> None:
         self._http = http
@@ -442,20 +323,20 @@ class Items:
         cursor: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> Page[Item]:
-        """One page of a vault's items.
+    ) -> Page[Service]:
+        """One page of a vault's services.
 
-        ``deleted=True`` lists deleted items (restorable for 30 days) instead of
+        ``deleted=True`` lists deleted services (restorable for 30 days) instead of
         live ones.
         """
         data = self._http.json(
             "GET",
-            f"/v2/vaults/{seg(vault_id)}/items",
+            f"/v2/vaults/{seg(vault_id)}/services",
             query={"deleted": deleted, "limit": limit, "cursor": cursor},
             timeout=timeout,
             max_retries=max_retries,
         )
-        return decode(Page[Item], data)
+        return decode(Page[Service], data)
 
     def iterate(
         self,
@@ -465,10 +346,10 @@ class Items:
         limit: int | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> Iterator[Item]:
-        """Every item of a vault, page by page."""
+    ) -> Iterator[Service]:
+        """Every service of a vault, page by page."""
 
-        def load(cursor: str | None) -> Page[Item]:
+        def load(cursor: str | None) -> Page[Service]:
             return self.list(
                 vault_id,
                 deleted=deleted,
@@ -494,7 +375,7 @@ class Items:
         idempotency_key: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> Item: ...
+    ) -> Service: ...
 
     @overload
     def create(
@@ -508,7 +389,7 @@ class Items:
         idempotency_key: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> Item: ...
+    ) -> Service: ...
 
     def create(
         self,
@@ -524,7 +405,7 @@ class Items:
         idempotency_key: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> Item:
+    ) -> Service:
         """Add an API key or an LLM key to a vault. Apps are connected in their own flow.
 
         An API key needs ``name``, ``value`` and ``host_pattern``; an LLM key
@@ -532,40 +413,46 @@ class Items:
         a mapping with Python or API names. Safe to try again: the SDK sends an
         Idempotency-Key (see ``vaults.create``).
         """
-        body = _body(
-            kind=kind,
-            name=name,
-            value=value,
-            hostPattern=host_pattern,
-            pathPattern=path_pattern,
-            injectionConfig=None
-            if injection_config is None
-            else to_wire(injection_config, InjectionConfig),
-            provider=provider,
+        # The value is a secret of yours. It goes into a holder that no repr
+        # shows and its plain name is dropped, before anything else that can
+        # raise: a traceback can show a frame's values.
+        held = Secret(value)
+        del value
+        config = None if injection_config is None else to_wire(injection_config, InjectionConfig)
+        body = HiddenBody(
+            _body(
+                kind=kind,
+                name=name,
+                value=held.reveal(),
+                hostPattern=host_pattern,
+                pathPattern=path_pattern,
+                injectionConfig=config,
+                provider=provider,
+            )
         )
         data = self._http.json(
             "POST",
-            f"/v2/vaults/{seg(vault_id)}/items",
+            f"/v2/vaults/{seg(vault_id)}/services",
             body=body,
             keyed=True,
             idempotency_key=idempotency_key,
             timeout=timeout,
             max_retries=max_retries,
         )
-        return decode(Item, data)
+        return decode(Service, data)
 
     def get(
-        self, item_id: str, *, timeout: float | None = None, max_retries: int | None = None
-    ) -> ItemDetails:
-        """One item, with what the vault's agents may do with it."""
+        self, service_id: str, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> ServiceDetails:
+        """One service, with what agents may do with it."""
         data = self._http.json(
-            "GET", f"/v2/items/{seg(item_id)}", timeout=timeout, max_retries=max_retries
+            "GET", f"/v2/services/{seg(service_id)}", timeout=timeout, max_retries=max_retries
         )
-        return decode(ItemDetails, data)
+        return decode(ServiceDetails, data)
 
     def update(
         self,
-        item_id: str,
+        service_id: str,
         *,
         name: str | None = None,
         vault_id: str | None = None,
@@ -574,58 +461,61 @@ class Items:
         if_match: int | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> Item:
+    ) -> Service:
         """Exactly one change: rename, move to another vault, plain http, or on/off.
 
-        ``if_match`` is the item's ``version`` as you read it: a newer one on
+        ``if_match`` is the service's ``version`` as you read it: a newer one on
         the server answers 409.
         """
         body = _body(name=name, vaultId=vault_id, allowPlainHttp=allow_plain_http, enabled=enabled)
         data = self._http.json(
             "PATCH",
-            f"/v2/items/{seg(item_id)}",
+            f"/v2/services/{seg(service_id)}",
             body=body,
             headers=_if_match(if_match),
             timeout=timeout,
             max_retries=max_retries,
         )
-        return decode(Item, data)
+        return decode(Service, data)
 
     def set_value(
         self,
-        item_id: str,
+        service_id: str,
         value: str,
         *,
         if_match: int,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> ItemDetails:
+    ) -> ServiceDetails:
         """Give a key a new value. ``if_match`` is required: the version you read."""
+        # As in `create`: the value is not kept under a plain name in this frame.
+        body = HiddenBody({"value": value})
+        del value
         data = self._http.json(
             "PUT",
-            f"/v2/items/{seg(item_id)}/value",
-            body={"value": value},
+            f"/v2/services/{seg(service_id)}/value",
+            body=body,
             headers=_if_match(if_match),
             timeout=timeout,
             max_retries=max_retries,
         )
-        return decode(ItemDetails, data)
+        return decode(ServiceDetails, data)
 
     def delete(
         self,
-        item_id: str,
+        service_id: str,
         *,
         destroy: bool = False,
         timeout: float | None = None,
         max_retries: int | None = None,
     ) -> None:
-        """Delete an item (restorable for 30 days).
+        """Delete a service (restorable for 30 days).
 
-        With ``destroy=True``, destroy an item that is already deleted, for good.
+        With ``destroy=True``, destroy a service that is already deleted, for good.
         """
         self._http.json(
             "DELETE",
-            f"/v2/items/{seg(item_id)}",
+            f"/v2/services/{seg(service_id)}",
             query={"destroy": "true" if destroy else None},
             timeout=timeout,
             max_retries=max_retries,
@@ -633,90 +523,96 @@ class Items:
 
     def restore(
         self,
-        item_id: str,
+        service_id: str,
         *,
         idempotency_key: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> Item:
-        """Bring a deleted item back."""
+    ) -> Service:
+        """Bring a deleted service back."""
         data = self._http.json(
             "POST",
-            f"/v2/items/{seg(item_id)}/restore",
+            f"/v2/services/{seg(service_id)}/restore",
             keyed=True,
             idempotency_key=idempotency_key,
             timeout=timeout,
             max_retries=max_retries,
         )
-        return decode(Item, data)
+        return decode(Service, data)
 
     def versions(
-        self, item_id: str, *, timeout: float | None = None, max_retries: int | None = None
-    ) -> builtins.list[ItemVersion]:
+        self, service_id: str, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> builtins.list[ServiceVersion]:
         """The earlier values of a key, newest first. Never a value itself."""
         data = self._http.json(
-            "GET", f"/v2/items/{seg(item_id)}/versions", timeout=timeout, max_retries=max_retries
+            "GET",
+            f"/v2/services/{seg(service_id)}/versions",
+            timeout=timeout,
+            max_retries=max_retries,
         )
-        return decode(builtins.list[ItemVersion], _data_of(data))
+        return decode(builtins.list[ServiceVersion], _data_of(data))
 
     def restore_version(
         self,
-        item_id: str,
+        service_id: str,
         version: int,
         *,
         idempotency_key: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> ItemVersionRestored:
+    ) -> ServiceVersionRestored:
         """Make an earlier value of a key its current one again."""
         data = self._http.json(
             "POST",
-            f"/v2/items/{seg(item_id)}/versions/{seg(str(version))}/restore",
+            f"/v2/services/{seg(service_id)}/versions/{seg(str(version))}/restore",
             keyed=True,
             idempotency_key=idempotency_key,
             timeout=timeout,
             max_retries=max_retries,
         )
-        return decode(ItemVersionRestored, data)
+        return decode(ServiceVersionRestored, data)
 
     def get_permissions(
-        self, item_id: str, *, timeout: float | None = None, max_retries: int | None = None
-    ) -> ItemPermissions:
-        """What every agent on the item's vault may do with it."""
+        self, service_id: str, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> ServicePermissions:
+        """What agents may do with the service."""
         data = self._http.json(
-            "GET", f"/v2/items/{seg(item_id)}/permissions", timeout=timeout, max_retries=max_retries
+            "GET",
+            f"/v2/services/{seg(service_id)}/permissions",
+            timeout=timeout,
+            max_retries=max_retries,
         )
-        return decode(ItemPermissions, data)
+        return decode(ServicePermissions, data)
 
     def set_permissions(
         self,
-        item_id: str,
+        service_id: str,
         *,
-        item: PermissionLevel | None,
+        service: PermissionLevel | None,
         tools: Sequence[ToolPermissionWrite | Mapping[str, object]] | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> ItemPermissions:
-        """Set what every agent on the item's vault may do with it.
+    ) -> ServicePermissions:
+        """Set what agents may do with the service.
 
-        ``item`` is the level for the whole item (None: not set); ``tools`` sets
+        ``service`` is the level for the whole service (None: not set); ``tools`` sets
         one level per tool of an app (server default: none).
         """
-        body: dict[str, object] = {"item": item}
+        body: dict[str, object] = {"service": service}
         if tools is not None:
             body["tools"] = to_wire(list(tools), ToolPermissionWrite)
         data = self._http.json(
             "PUT",
-            f"/v2/items/{seg(item_id)}/permissions",
+            f"/v2/services/{seg(service_id)}/permissions",
             body=body,
             timeout=timeout,
             max_retries=max_retries,
         )
-        return decode(ItemPermissions, data)
+        return decode(ServicePermissions, data)
 
 
-class Agents:
-    """The agents connected to your vaults."""
+class AgentSessions:
+    """Agent sessions: each is a token for chosen services of one vault, with an end date."""
 
     def __init__(self, http: Http) -> None:
         self._http = http
@@ -726,36 +622,59 @@ class Agents:
         *,
         vault: str | None = None,
         q: str | None = None,
+        service: str | None = None,
+        status: Literal["live", "ended"] | None = None,
         limit: int | None = None,
         cursor: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> Page[Agent]:
-        """One page of agents. ``vault``: only agents on this vault. ``q``: find by name."""
+    ) -> Page[AgentSessionSummary]:
+        """One page of the sessions on the vaults you can use.
+
+        ``vault``: only sessions on this vault. ``q``: only sessions whose
+        name contains this, any case. ``service``: only sessions that were
+        given this service, by its id (an id that names nothing you can see
+        gives an empty list). ``status``: ``"live"`` for the ones that are not
+        over (live or paused: read each row's ``status``, a paused one's
+        token does not work now), or ``"ended"`` for the ones that are over
+        (ended or expired). The filters work together. A
+        row has ``service_count`` and no ``services``: ``get`` gives them.
+        """
         data = self._http.json(
             "GET",
-            "/v2/agents",
-            query={"vault": vault, "q": q, "limit": limit, "cursor": cursor},
+            "/v2/agent-sessions",
+            query={
+                "vault": vault,
+                "q": q,
+                "service": service,
+                "status": status,
+                "limit": limit,
+                "cursor": cursor,
+            },
             timeout=timeout,
             max_retries=max_retries,
         )
-        return decode(Page[Agent], data)
+        return decode(Page[AgentSessionSummary], data)
 
     def iterate(
         self,
         *,
         vault: str | None = None,
         q: str | None = None,
+        service: str | None = None,
+        status: Literal["live", "ended"] | None = None,
         limit: int | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> Iterator[Agent]:
-        """Every agent, page by page."""
+    ) -> Iterator[AgentSessionSummary]:
+        """Every session, page by page."""
 
-        def load(cursor: str | None) -> Page[Agent]:
+        def load(cursor: str | None) -> Page[AgentSessionSummary]:
             return self.list(
                 vault=vault,
                 q=q,
+                service=service,
+                status=status,
                 limit=limit,
                 cursor=cursor,
                 timeout=timeout,
@@ -765,13 +684,13 @@ class Agents:
         return paginate(load)
 
     def get(
-        self, agent_id: str, *, timeout: float | None = None, max_retries: int | None = None
-    ) -> Agent:
-        """One agent."""
+        self, session_id: str, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> AgentSessionDetails:
+        """One session, with its services."""
         data = self._http.json(
-            "GET", f"/v2/agents/{seg(agent_id)}", timeout=timeout, max_retries=max_retries
+            "GET", f"/v2/agent-sessions/{seg(session_id)}", timeout=timeout, max_retries=max_retries
         )
-        return decode(Agent, data)
+        return decode(AgentSessionDetails, data)
 
     @overload
     def create(
@@ -779,20 +698,19 @@ class Agents:
         *,
         vault_id: str,
         vault_name: None = None,
+        services: Literal["all"] | Sequence[str],
+        source_ids: Sequence[str] | None = None,
         name: str | None = None,
-        runtime: AgentRuntime | None = None,
-        host: str | None = None,
-        provider: str | None = None,
         kind: str | None = None,
+        provider: str | None = None,
+        runtime: str | None = None,
         ttl_seconds: int | None = None,
         expires_at: datetime | str | None = None,
         no_expiry: bool = False,
         home: str | None = None,
-        held_credential: None = None,
-        replace: None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> ConnectedAgent: ...
+    ) -> AgentSession: ...
 
     @overload
     def create(
@@ -800,160 +718,378 @@ class Agents:
         *,
         vault_name: str,
         vault_id: None = None,
+        services: Literal["all"] | Sequence[str],
+        source_ids: Sequence[str] | None = None,
         name: str | None = None,
-        runtime: AgentRuntime | None = None,
-        host: str | None = None,
-        provider: str | None = None,
         kind: str | None = None,
+        provider: str | None = None,
+        runtime: str | None = None,
         ttl_seconds: int | None = None,
         expires_at: datetime | str | None = None,
         no_expiry: bool = False,
         home: str | None = None,
-        held_credential: None = None,
-        replace: None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> ConnectedAgent: ...
-
-    @overload
-    def create(
-        self,
-        *,
-        vault_id: str,
-        vault_name: None = None,
-        name: str | None = None,
-        runtime: AgentRuntime | None = None,
-        host: str | None = None,
-        provider: str | None = None,
-        kind: str | None = None,
-        ttl_seconds: int | None = None,
-        expires_at: datetime | str | None = None,
-        no_expiry: bool = False,
-        home: str | None = None,
-        held_credential: str,
-        replace: bool | None = None,
-        timeout: float | None = None,
-        max_retries: int | None = None,
-    ) -> ConnectedAgent | KeptAgent: ...
-
-    @overload
-    def create(
-        self,
-        *,
-        vault_name: str,
-        vault_id: None = None,
-        name: str | None = None,
-        runtime: AgentRuntime | None = None,
-        host: str | None = None,
-        provider: str | None = None,
-        kind: str | None = None,
-        ttl_seconds: int | None = None,
-        expires_at: datetime | str | None = None,
-        no_expiry: bool = False,
-        home: str | None = None,
-        held_credential: str,
-        replace: bool | None = None,
-        timeout: float | None = None,
-        max_retries: int | None = None,
-    ) -> ConnectedAgent | KeptAgent: ...
+    ) -> AgentSession: ...
 
     def create(
         self,
         *,
         vault_id: str | None = None,
         vault_name: str | None = None,
+        services: Literal["all"] | Sequence[str],
+        source_ids: Sequence[str] | None = None,
         name: str | None = None,
-        runtime: AgentRuntime | None = None,
-        host: str | None = None,
-        provider: str | None = None,
         kind: str | None = None,
+        provider: str | None = None,
+        runtime: str | None = None,
         ttl_seconds: int | None = None,
         expires_at: datetime | str | None = None,
         no_expiry: bool = False,
         home: str | None = None,
-        held_credential: str | None = None,
-        replace: bool | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> ConnectedAgent | KeptAgent:
-        """Connect a new agent to a vault, for a sandbox your script starts.
+    ) -> AgentSession:
+        """Start an agent session on a vault, for a sandbox your script starts.
 
-        The answer has everything the sandbox needs: pass ``agent.env`` when you
-        create the sandbox, allow ``agent.allow_hosts`` if you lock its network,
-        run ``agent.setup_command`` in it once, and call ``agent.disconnect()``
-        when the work is done (or hold the agent with ``with``).
+        The answer has everything the sandbox needs: pass ``session.env`` when
+        you create the sandbox, allow ``session.allow_hosts`` if you lock its
+        network, run ``session.setup_command`` in it once, and call
+        ``session.end()`` when the work is done (or hold the session with
+        ``with``). The token is in the answer once.
 
-        Give the vault by ``vault_id`` or by its exact ``vault_name``. ``name``,
-        ``runtime``, ``host``, ``provider`` and ``kind`` describe the agent; none
-        of them decides what it may do: its vault does. The agent stops by
-        itself after one hour unless you give ``ttl_seconds`` (300 to 7776000)
-        or ``expires_at``. It lives until it is disconnected only with
-        ``no_expiry=True``. ``home`` is the folder in the sandbox for the
-        certificate files (default ``/tmp/onecli``).
+        Give the vault by ``vault_id`` or by its exact ``vault_name``.
+        ``services`` is required: ``"all"`` for every service the vault has
+        now, or the ids of the ones the session may use. Nothing is ever given
+        by default. ``source_ids`` adds password managers paired with the
+        vault (``vaults.sources`` lists them). ``name``, ``kind``,
+        ``provider`` and ``runtime`` are labels only. A name that a live
+        session on the vault has is refused (409, ``details[0].issue`` is
+        ``name_taken``). The name of a session that ended or ran out is free
+        at once.
 
-        This call is never sent twice by itself: a second send could make a
-        second agent. With ``held_credential`` the server may answer the agent
-        the place already holds, which comes with no credential; ``replace``
-        then moves it from another vault.
+        The session ends by itself after one hour unless you give
+        ``ttl_seconds`` (300 to 7776000) or ``expires_at``. It lives until it
+        is ended only with ``no_expiry=True``. ``home`` is the folder in the
+        sandbox for the certificate files (default ``/tmp/onecli``).
+
+        The answer shows the token once, so this call is never sent again
+        after it may have run. It is tried again only when the server was too
+        busy to start it (429). It sends no Idempotency-Key: the server
+        refuses one here.
         """
         by_id = isinstance(vault_id, str) and vault_id != ""
         by_name = isinstance(vault_name, str) and vault_name != ""
         if by_id == by_name:
-            msg = "agents.create needs a vault_id or a vault_name, and not both."
+            msg = "agent_sessions.create needs a vault_id or a vault_name, and not both."
             raise OneCLIError(msg)
         # Everything that can be refused here is refused before anything is made.
-        sandbox_home = check_home(DEFAULT_AGENT_HOME if home is None else home)
-        expiry = resolve_expiry(ttl_seconds=ttl_seconds, expires_at=expires_at, no_expiry=no_expiry)
-
-        if vault_id is not None and by_id:
-            vault = vault_id
-        else:
-            found = _vault_by_name(self._http, vault_name, timeout=timeout, max_retries=max_retries)
-            vault = found.id
-        labels = _body(name=name, runtime=runtime, host=host, provider=provider, kind=kind)
-        answer = create_agent(
-            self._http,
-            body={**labels, "vaultId": vault},
-            expires_at=expiry,
-            held_credential=held_credential,
-            replace=replace,
+        sandbox_home = check_home(DEFAULT_HOME if home is None else home)
+        lifetime = lifetime_fields(
+            ttl_seconds=ttl_seconds, expires_at=expires_at, no_expiry=no_expiry
+        )
+        body = _body(
+            vaultId=vault_id if by_id else None,
+            vaultName=vault_name if by_name else None,
+            # Left out (a caller with no type checker), the body goes without
+            # it and the server answers 422. Never a silent "all".
+            services=_services(cast("object", services)),
+            sourceIds=None if source_ids is None else builtins.list(source_ids),
+            name=name,
+            kind=kind,
+            provider=provider,
+            runtime=runtime,
+            **lifetime,
+        )
+        data = self._http.json(
+            "POST",
+            "/v2/agent-sessions",
+            body=body,
+            if_lost=_START_LOST,
             timeout=timeout,
             max_retries=max_retries,
         )
-        if isinstance(answer, KeptAgent):
-            return answer
-        return ConnectedAgent(
-            answer,
+        started = decode(StartedAgentSession, data)
+        return AgentSession(
+            started,
             api_url=self._http.base_url,
             home=sandbox_home,
-            disconnect=self.disconnect,
+            end=functools.partial(self._end_started, getattr(started, "id", "")),
         )
+
+    def _end_started(self, session_id: str) -> None:
+        """End a session this client started. One that is already gone counts as done.
+
+        Sent on a transport of its own, with the client's key, so it works
+        after the client was closed: a session must not be left running
+        because its client's block ended first.
+        """
+        own = self._http.reopened()
+        try:
+            own.json("DELETE", f"/v2/agent-sessions/{seg(session_id)}")
+        except OneCLIApiError as error:
+            if error.status_code != _NOT_FOUND:
+                raise
+        finally:
+            own.close()
 
     def rename(
         self,
-        agent_id: str,
+        session_id: str,
         *,
         name: str,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> Agent:
-        """Give an agent a new name, 1 to 64 characters."""
+    ) -> AgentSessionDetails:
+        """Give a live session a new name, 1 to 64 characters."""
         data = self._http.json(
             "PATCH",
-            f"/v2/agents/{seg(agent_id)}",
+            f"/v2/agent-sessions/{seg(session_id)}",
             body={"name": name},
             timeout=timeout,
             max_retries=max_retries,
         )
-        return decode(Agent, data)
+        return decode(AgentSessionDetails, data)
 
-    def disconnect(
-        self, agent_id: str, *, timeout: float | None = None, max_retries: int | None = None
-    ) -> None:
-        """Disconnect an agent. Its credential stops working within 60 seconds at most."""
-        self._http.json(
-            "DELETE", f"/v2/agents/{seg(agent_id)}", timeout=timeout, max_retries=max_retries
+    @overload
+    def extend(
+        self,
+        session_id: str,
+        *,
+        ttl_seconds: int,
+        expires_at: None = None,
+        no_expiry: Literal[False] = False,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> AgentSessionDetails: ...
+
+    @overload
+    def extend(
+        self,
+        session_id: str,
+        *,
+        expires_at: datetime | str,
+        ttl_seconds: None = None,
+        no_expiry: Literal[False] = False,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> AgentSessionDetails: ...
+
+    @overload
+    def extend(
+        self,
+        session_id: str,
+        *,
+        no_expiry: Literal[True],
+        ttl_seconds: None = None,
+        expires_at: None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> AgentSessionDetails: ...
+
+    def extend(
+        self,
+        session_id: str,
+        *,
+        ttl_seconds: int | None = None,
+        expires_at: datetime | str | None = None,
+        no_expiry: bool = False,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> AgentSessionDetails:
+        """Move a live session's end date. Give exactly one of the three.
+
+        ``ttl_seconds`` counts from now (300 to 7776000), ``expires_at`` is a
+        moment, and ``no_expiry=True`` lets the session live until it is
+        ended. A session that is over answers 409.
+        """
+        body = lifetime_fields(
+            ttl_seconds=ttl_seconds, expires_at=expires_at, no_expiry=no_expiry, required=True
         )
+        data = self._http.json(
+            "PATCH",
+            f"/v2/agent-sessions/{seg(session_id)}",
+            body=body,
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return decode(AgentSessionDetails, data)
+
+    def add_service(
+        self,
+        session_id: str,
+        service_id: str,
+        *,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> None:
+        """Add a service of its vault to a session. Adding it twice is fine.
+
+        ``service_id`` is a service's id, or a source's. A source whose
+        ``sessions_can_list`` is false answers 422.
+        """
+        self._http.json(
+            "PUT",
+            f"/v2/agent-sessions/{seg(session_id)}/services/{seg(service_id)}",
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+
+    def remove_service(
+        self,
+        session_id: str,
+        service_id: str,
+        *,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> None:
+        """Take a service away from a session."""
+        self._http.json(
+            "DELETE",
+            f"/v2/agent-sessions/{seg(session_id)}/services/{seg(service_id)}",
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+
+    def end(
+        self, session_id: str, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> None:
+        """End a session. Twice is fine.
+
+        Its token stops working at once for new requests. A connection already
+        open stops on its next request. Everything else the session has open
+        is closed: a response still streaming, a WebSocket, a tunnel, a
+        database connection. Closing starts within 10 seconds, or within 70
+        seconds if the gateway could not be told. A response still streaming
+        arrives broken, not whole. One that ends within a second of starting
+        may still arrive whole. A database statement in flight is cancelled.
+        """
+        self._http.json(
+            "DELETE",
+            f"/v2/agent-sessions/{seg(session_id)}",
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+
+
+class AccessRequests:
+    """Access requests: a live session asks a person for one more service, or more time."""
+
+    def __init__(self, http: Http) -> None:
+        self._http = http
+
+    def list(
+        self,
+        *,
+        vault: str | None = None,
+        session: str | None = None,
+        status: AccessRequestStatus | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> Page[AccessRequest]:
+        """One page of what agent sessions asked for, on the vaults you can use.
+
+        ``vault``: only requests on this vault. ``session``: only what this
+        session asked for. ``status``: only requests in this state, and
+        ``"pending"`` gives the ones that wait for an answer. Left out: every
+        state. A key needs the ``approve`` permission.
+        """
+        data = self._http.json(
+            "GET",
+            "/v2/access-requests",
+            query={
+                "vault": vault,
+                "session": session,
+                "status": status,
+                "limit": limit,
+                "cursor": cursor,
+            },
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return decode(Page[AccessRequest], data)
+
+    def iterate(
+        self,
+        *,
+        vault: str | None = None,
+        session: str | None = None,
+        status: AccessRequestStatus | None = None,
+        limit: int | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> Iterator[AccessRequest]:
+        """Every request, page by page. The filters are ``list``'s."""
+
+        def load(cursor: str | None) -> Page[AccessRequest]:
+            return self.list(
+                vault=vault,
+                session=session,
+                status=status,
+                limit=limit,
+                cursor=cursor,
+                timeout=timeout,
+                max_retries=max_retries,
+            )
+
+        return paginate(load)
+
+    def get(
+        self, request_id: str, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> AccessRequest:
+        """One access request, with its state."""
+        data = self._http.json(
+            "GET",
+            f"/v2/access-requests/{seg(request_id)}",
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return decode(AccessRequest, data)
+
+    def allow(
+        self,
+        request_id: str,
+        *,
+        service_id: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> AccessRequest:
+        """Allow a request: the service joins the session, or its end date moves.
+
+        ``service_id`` names the service to give, for a request that asked for
+        an app or a host the vault had nothing for. A key needs the
+        ``approve`` permission. A session that is over answers 409, and so does a
+        request that was already answered or expired. One case is not a 409:
+        the same decision sent again by the same person (a call whose answer
+        was lost) answers the request as it is, and nothing is decided twice.
+        """
+        data = self._http.json(
+            "PATCH",
+            f"/v2/access-requests/{seg(request_id)}",
+            body=_body(decision="allow", serviceId=service_id),
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return decode(AccessRequest, data)
+
+    def deny(
+        self, request_id: str, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> AccessRequest:
+        """Deny a request. A key needs the ``approve`` permission.
+
+        A request that was already answered or expired answers 409. The same
+        decision sent again by the same person answers the request as it is.
+        """
+        data = self._http.json(
+            "PATCH",
+            f"/v2/access-requests/{seg(request_id)}",
+            body={"decision": "deny"},
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return decode(AccessRequest, data)
 
 
 class Keys:
@@ -1159,7 +1295,7 @@ class OrgRules:
 
 
 class Activities:
-    """The gateway requests agents made, and their counts."""
+    """The gateway requests agent sessions made, and their counts."""
 
     def __init__(self, http: Http) -> None:
         self._http = http
@@ -1168,7 +1304,7 @@ class Activities:
         self,
         *,
         vault: str | None = None,
-        agent: str | None = None,
+        session: str | None = None,
         result: ActivityResult | None = None,
         from_: datetime | str | None = None,
         to: datetime | str | None = None,
@@ -1179,12 +1315,13 @@ class Activities:
     ) -> Page[Activity]:
         """One page of requests, newest first.
 
-        ``from_`` and ``to`` bound them (at or after, at or before): an aware
-        datetime or an ISO 8601 string.
+        ``session``: only the requests of this agent session. ``from_`` and
+        ``to`` bound them (at or after, at or before): an aware datetime or an
+        ISO 8601 string.
         """
         query = {
             "vault": vault,
-            "agent": agent,
+            "session": session,
             "result": result,
             "from": _moment(from_, "from_"),
             "to": _moment(to, "to"),
@@ -1200,7 +1337,7 @@ class Activities:
         self,
         *,
         vault: str | None = None,
-        agent: str | None = None,
+        session: str | None = None,
         result: ActivityResult | None = None,
         from_: datetime | str | None = None,
         to: datetime | str | None = None,
@@ -1213,7 +1350,7 @@ class Activities:
         def load(cursor: str | None) -> Page[Activity]:
             return self.list(
                 vault=vault,
-                agent=agent,
+                session=session,
                 result=result,
                 from_=from_,
                 to=to,
@@ -1230,15 +1367,15 @@ class Activities:
         *,
         days: UsageDays | None = None,
         vault: str | None = None,
-        agent: str | None = None,
+        session: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
     ) -> Usage:
-        """Request counts over 4 or 30 days, today included (server default 30)."""
+        """Request counts over 4, 14 or 30 days, today included (server default 30)."""
         data = self._http.json(
             "GET",
             "/v2/usage",
-            query={"days": days, "vault": vault, "agent": agent},
+            query={"days": days, "vault": vault, "session": session},
             timeout=timeout,
             max_retries=max_retries,
         )

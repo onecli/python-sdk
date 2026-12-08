@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pickle
+from typing import NoReturn
 
 import pytest
 
@@ -14,7 +15,6 @@ from onecli._wire import (
     check_idempotency_key,
     check_timeout,
     decode,
-    form_query,
     json_body,
     normalize_base_url,
     not_json,
@@ -26,11 +26,11 @@ from onecli._wire import (
     url_with_query,
 )
 from onecli.types import (
-    AgentItem,
     HeaderInjection,
     InjectionConfig,
     NetworkTarget,
     OrgRuleTargetInput,
+    OwnService,
     Page,
     Usage,
     Vault,
@@ -41,23 +41,20 @@ VAULT: dict[str, object] = {
     "id": "v1",
     "name": "Prod",
     "slug": None,
-    "private": False,
-    "agentCount": 2,
-    "itemCount": 3,
+    "serviceCount": 3,
     "lastUsedAt": None,
     "createdAt": "2026-11-28T00:00:00Z",
     "logoUrl": None,
-    "memberCount": 0,
+    "memberCount": 2,
     "members": [],
-    "personal": False,
 }
 
 
 class TestReadingAnAnswer:
     def test_reads_a_whole_answer_into_python_names(self) -> None:
         vault = decode(Vault, VAULT)
-        assert (vault.id, vault.agent_count, vault.last_used_at) == ("v1", 2, None)
-        assert vault.model_dump(mode="json", by_alias=True) == VAULT
+        assert (vault.id, vault.member_count, vault.last_used_at) == ("v1", 2, None)
+        assert vault.model_dump(mode="json", by_alias=True, exclude_unset=True) == VAULT
 
     def test_keeps_a_field_the_sdk_does_not_know(self) -> None:
         vault = decode(Vault, {**VAULT, "color": "green"})
@@ -71,22 +68,22 @@ class TestReadingAnAnswer:
         vault = decode(Vault, {"id": "v1", "name": "Prod"})
         assert (vault.id, vault.name) == ("v1", "Prod")
         assert vault.model_fields_set == {"id", "name"}
-        assert not hasattr(vault, "agent_count")
+        assert not hasattr(vault, "member_count")
 
     def test_keeps_a_value_of_another_type_as_the_server_sent_it(self) -> None:
-        vault = decode(Vault, {**VAULT, "agentCount": "two"})
-        assert vault.agent_count == "two"
-        assert vault.item_count == 3
+        vault = decode(Vault, {**VAULT, "memberCount": "two"})
+        assert vault.member_count == "two"
+        assert vault.service_count == 3
 
     def test_reads_a_field_given_by_its_python_name_too(self) -> None:
-        vault = decode(Vault, {"id": "v1", "agent_count": "two"})
-        assert vault.agent_count == "two"
+        vault = decode(Vault, {"id": "v1", "member_count": "two"})
+        assert vault.member_count == "two"
 
     def test_walks_lists_dicts_and_annotated_values(self) -> None:
         usage = decode(Usage, {"days": 4, "extra": {"a": 1, "b": "many"}, "byResult": []})
         assert usage.extra == {"a": 1, "b": "many"}
-        item = decode(AgentItem, {"id": "i1", "allows": ["read", 7, "fly"]})
-        assert item.allows == ["read", 7, "fly"]
+        service = decode(OwnService, {"id": "i1", "allows": ["read", 7, "fly"]})
+        assert service.allows == ["read", 7, "fly"]
 
     def test_reads_a_page_and_keeps_a_row_it_cannot_type(self) -> None:
         page = decode(Page[Vault], {"data": [VAULT, "odd"], "nextCursor": None})
@@ -132,6 +129,18 @@ class TestBuildingABody:
             {"kind": "network", "hostPattern": "b"},
         ]
         assert to_wire("plain") == "plain"
+
+    def test_lets_a_value_error_of_the_callers_own_go_on_as_it_came(self) -> None:
+        # Only pydantic's own errors are read as the SDK's. A mapping of the
+        # caller's that raises while it is walked raises as it did before.
+        class Mine(dict[str, object]):
+            def items(self) -> NoReturn:
+                msg = "mine"
+                raise ValueError(msg)
+
+        with pytest.raises(ValueError, match="mine") as caught:
+            to_wire(Mine(a=1))
+        assert type(caught.value) is ValueError
 
     def test_writes_json_as_json_stringify_does(self) -> None:
         # The bytes node's JSON.stringify gives for the same values.
@@ -200,11 +209,6 @@ class TestAQuery:
         )
         assert url_with_query("https://api.test", "/v2/x") == "https://api.test/v2/x"
 
-    def test_form_query(self) -> None:
-        assert form_query([("agent_name", "my bot & co"), ("x", "é")]) == (
-            "agent_name=my+bot+%26+co&x=%C3%A9"
-        )
-
     @pytest.mark.parametrize(
         ("value", "written"),
         [
@@ -219,7 +223,6 @@ class TestAQuery:
         self, value: str, written: str
     ) -> None:
         assert url_with_query("https://api.test", "/v2/x", {"q": value}).endswith(f"?q={written}")
-        assert form_query([("q", value)]) == f"q={written}"
 
 
 class TestTheBaseUrl:
@@ -317,10 +320,6 @@ class TestReadingAFailedAnswer:
         error = self.make('{"error":{"code":"x","message":"m","requestId":null}}', request_id="h1")
         assert error.request_id == "h1"
 
-    def test_reads_the_old_flat_shape(self) -> None:
-        error = self.make('{"error":"Flat."}')
-        assert (error.code, error.reason) == ("unknown", "Flat.")
-
     @pytest.mark.parametrize(
         "text",
         [
@@ -330,6 +329,7 @@ class TestReadingAFailedAnswer:
             '{"error":NaN}',
             "[]",
             '{"error":7}',
+            '{"error":"Flat."}',
             '{"error":{"message":7}}',
             "null",
         ],
@@ -352,6 +352,14 @@ class TestReadingAFailedAnswer:
         for text in ("NaN", "Infinity", "-Infinity", '{"a":NaN}', ""):
             with pytest.raises(ValueError, match=r"JSON|Expecting"):
                 parse_json(text)
+
+    def test_parse_json_reads_text_nested_too_deep_as_not_json(self) -> None:
+        deep = 200_000
+        with pytest.raises(ValueError, match=r"^The text is nested too deep to read\.$") as caught:
+            parse_json("[" * deep + "]" * deep)
+        # Not chained to json's own error: its frames hold the text.
+        assert caught.value.__context__ is None
+        assert caught.value.__cause__ is None
 
 
 @pytest.mark.parametrize(

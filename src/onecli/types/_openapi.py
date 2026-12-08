@@ -10,26 +10,71 @@ from pydantic import Field, RootModel
 from onecli.types._base import Model, OpenEnum
 
 
+class AccessRequest(Model):
+    created_at: Annotated[str, Field(alias="createdAt")]
+    """
+    ISO 8601.
+    """
+    decided_at: Annotated[str | None, Field(alias="decidedAt")]
+    """
+    ISO 8601. When a person answered. null: not yet.
+    """
+    expires_at: Annotated[str, Field(alias="expiresAt")]
+    """
+    ISO 8601. Unanswered by then, the request is expired.
+    """
+    id: str
+    kind: Annotated[Literal["service", "time"], OpenEnum]
+    """
+    service: the session asks for one more service. time: it asks to run longer.
+    """
+    more_seconds: Annotated[int | None, Field(alias="moreSeconds")]
+    """
+    For time: how much longer, in seconds. null otherwise.
+    """
+    reason: str | None
+    """
+    Why, in the agent's own words. null: it gave none.
+    """
+    service: AccessRequestService | None
+    session_id: Annotated[str, Field(alias="sessionId")]
+    session_name: Annotated[str, Field(alias="sessionName")]
+    status: Annotated[Literal["pending", "allowed", "denied", "expired"], OpenEnum]
+    """
+    pending: nobody answered yet. allowed or denied: a person answered. expired: nobody did in time, or the session ended first.
+    """
+    url: str
+    """
+    The dashboard page where a person answers. Show it to your person.
+    """
+    vault_id: Annotated[str, Field(alias="vaultId")]
+    wanted: str | None
+    """
+    For service, when the vault has no such service yet: what the session named, an app's id or a host. null otherwise.
+    """
+
+
+class AccessRequestService(Model):
+    """
+    For service: the service of the vault it asks for. null: the vault has none that matches (see wanted), the service is gone, or the request is for time.
+    """
+
+    app: str | None
+    """
+    The app or LLM provider, for example github or anthropic. null for a plain API key.
+    """
+    id: str
+    kind: Annotated[Literal["app", "api_key", "llm_key"], OpenEnum]
+    name: str
+
+
 class Activity(Model):
-    agent_id: Annotated[str, Field(alias="agentId")]
-    agent_name: Annotated[str | None, Field(alias="agentName")]
-    """
-    null: the agent was removed since.
-    """
     created_at: Annotated[str, Field(alias="createdAt")]
     """
     ISO 8601.
     """
     host: str
     id: str
-    item_ids: Annotated[list[str], Field(alias="itemIds")]
-    """
-    The items the request used. Ids only.
-    """
-    items: list[ActivityItem]
-    """
-    The names of the request's items you can use now. An item you cannot use, or a deleted one, is left out.
-    """
     latency_ms: Annotated[int, Field(alias="latencyMs")]
     method: str
     path: str
@@ -44,6 +89,19 @@ class Activity(Model):
     """
     What the rules did with the request. null: an older row, written before this was kept.
     """
+    service_ids: Annotated[list[str], Field(alias="serviceIds")]
+    """
+    The services the request used. Ids only.
+    """
+    services: list[ActivityService]
+    """
+    The names of the request's services you can use now. A service you cannot use, or a deleted one, is left out.
+    """
+    session_id: Annotated[str, Field(alias="sessionId")]
+    session_name: Annotated[str | None, Field(alias="sessionName")]
+    """
+    null: the session was deleted since.
+    """
     status: int
     """
     The HTTP status the agent received.
@@ -51,7 +109,7 @@ class Activity(Model):
     vault_id: Annotated[str, Field(alias="vaultId")]
 
 
-class ActivityItem(Model):
+class ActivityService(Model):
     id: str
     name: str
 
@@ -64,127 +122,131 @@ class AddedBy(Model):
     name: str
 
 
-class Agent(Model):
+class AgentSessionDetails(Model):
     created_at: Annotated[str, Field(alias="createdAt")]
     """
     ISO 8601.
     """
-    created_by: Annotated[AgentCreatedBy | None, Field(alias="createdBy")]
+    ended_at: Annotated[str | None, Field(alias="endedAt")]
+    """
+    ISO 8601. When it was ended. null: it was not.
+    """
     expires_at: Annotated[str | None, Field(alias="expiresAt")]
     """
-    ISO 8601. When the agent's credential stops by itself. null: it stops only when the agent is disconnected.
+    ISO 8601. When the session stops by itself. null: it runs until someone ends it.
     """
     id: str
     kind: str | None
     """
-    Which agent this is, as it said itself when it connected: a short lowercase label such as claude, codex or cursor. It never decides access. null: not known.
+    Which agent this is, as it said itself: a short lowercase label such as claude, codex or cursor. It never decides access. null: not known.
     """
-    last_seen_at: Annotated[str | None, Field(alias="lastSeenAt")]
+    last_used_at: Annotated[str | None, Field(alias="lastUsedAt")]
     """
-    ISO 8601. The agent's newest request through the gateway in the last 30 days. null: none in that time.
+    ISO 8601. When the gateway last checked its token, to the minute. null: never used.
     """
     name: str
     provider: str | None
     """
-    The agent's provider: a short lowercase label. It never decides access. null: not known.
+    Where the agent runs: a short lowercase label. It never decides access. null: not known.
     """
     runtime: str | None
     """
-    What the agent runs on. null: not known yet.
+    What the agent runs on, for example docker or macos. A label. null: not known.
     """
-    status: Annotated[Literal["active", "expired"], OpenEnum]
+    service_count: Annotated[int, Field(alias="serviceCount")]
     """
-    expired: the credential's expiry has passed. The agent stays listed.
+    How many services and sources the session may use.
     """
-    vault: AgentVault
+    services: list[AgentSessionService]
+    """
+    What the session may use, by name. Never a value.
+    """
+    started_by: Annotated[AgentSessionStartedBy, Field(alias="startedBy")]
+    status: Annotated[Literal["live", "paused", "expired", "ended"], OpenEnum]
+    """
+    live: its token works. paused: it is not over, but its token does not work now, because the person who started it can no longer use this vault. It works again by itself when they can, and until then it can still be renamed, changed and ended. In words for a person: "Paused: <name> can no longer use this vault. It works again when they can." expired: its end date has passed. ended: someone ended it, or its key was revoked. An expired or ended session stays listed for 30 days.
+    """
+    vault: AgentSessionVault
     vault_id: Annotated[str, Field(alias="vaultId")]
 
 
-class AgentCheck(Model):
-    code: str | None
+class AgentSessionRequest(Model):
+    expires_at: Annotated[str, Field(alias="expiresAt")]
     """
-    Set when a usage limit refuses the call: the error code the call itself would be answered with. null: no usage limit refuses it.
+    ISO 8601.
     """
-    decision: Annotated[
-        Literal["allowed", "blocked", "needs_approval", "no_item", "destination_refused"], OpenEnum
-    ]
+    id: str
+    kind: str | None
     """
-    allowed: it would be sent with your item. blocked: a rule or a usage limit refuses it. needs_approval: a person must approve it first. no_item: nothing of yours serves it, so it would be sent with no credential. destination_refused: the gateway does not send there.
+    Which agent it says it is, in its own words. null: it did not say.
     """
-    item: AgentCheckItem | None
+    name: str | None
     """
-    The item the call would use, by its id in your list of items. null: none.
+    The name the agent asked for, in its own words: nothing checked it. null: it asked for none.
     """
-    reason: str
+    runtime: str | None
     """
-    The decision in words, with what it could not take into account.
-    """
-    rule: AgentCheckRule | None
-    """
-    The rule that decided. null: no rule did, or the rule is set above your vault and does not block.
+    What the agent says it runs on, in its own words. null: it did not say.
     """
 
 
-class AgentCheckItem(Model):
+class AgentSessionSelf(Model):
+    expires_at: Annotated[str | None, Field(alias="expiresAt")]
     """
-    The item the call would use, by its id in your list of items. null: none.
+    ISO 8601. When this session stops by itself. null: it runs until someone ends it.
+    """
+    gateway: SessionGateway
+    id: str
+    name: str
+    vault: AgentSessionSelfVault
+    """
+    The one vault this session draws from.
+    """
+
+
+class AgentSessionSelfVault(Model):
+    """
+    The one vault this session draws from.
     """
 
     id: str
-
-
-class AgentCheckRequest(Model):
-    method: str
-    """
-    The HTTP method of the call you plan.
-    """
-    url: str
-    """
-    The full address of the call you plan.
-    """
-
-
-class AgentCheckRule(Model):
-    """
-    The rule that decided. null: no rule did, or the rule is set above your vault and does not block.
-    """
-
-    id: str | None
-    """
-    null for a rule set above your vault.
-    """
     name: str
 
 
-class AgentCheckUnknown(Model):
-    decision: Literal["unknown"] = "unknown"
-    reason: str
-
-
-class AgentCreatedBy(Model):
+class AgentSessionService(Model):
+    app: str | None
     """
-    Who made the agent. null: an agent from before 3.0.
+    The app or LLM provider, for example github or anthropic. For a source: its provider. null for a plain API key.
+    """
+    id: str
+    kind: Annotated[Literal["app", "api_key", "llm_key", "source"], OpenEnum]
+    """
+    app, api_key and llm_key: a service of the vault. source: a paired password manager.
+    """
+    name: str
+    shared: bool
+    """
+    true: a service of the organization that is shared with this vault. It is not the vault's own, so it is not in GET /v2/vaults/{id}/services and has no page under the vault. false: the vault's own service, or a source.
     """
 
+
+class AgentSessionStartedBy(Model):
     key_name: Annotated[str | None, Field(alias="keyName")]
     """
-    The API key's name: for key, and for connect when a key made the token. null otherwise.
+    The API key's name, for key. null otherwise.
     """
     person: str | None
     """
-    The member's name, else their email. For connect: the person who made the token. null: not known.
+    The member's name, else their email: who started it, or who approved its request. null: that account is gone, and the session works no more.
     """
-    via: Annotated[Literal["key", "session", "connect", "signup"], OpenEnum]
+    via: Annotated[Literal["dashboard", "key", "request"], OpenEnum]
     """
-    key: an API key. session: a person in the dashboard. connect: a connect token. signup: a sign-up the agent started.
+    dashboard: a person in the dashboard. key: an API key (the CLI and the SDKs use one). request: a person approved the agent's own request.
     """
-    your_key: Annotated[AgentCreatedByYourKey | None, Field(alias="yourKey")]
-    """
-    For key, when that key is your own. null otherwise, so another person's key id is never told.
-    """
+    your_key: Annotated[AgentSessionStartingKey | None, Field(alias="yourKey")]
 
 
-class AgentCreatedByYourKey(Model):
+class AgentSessionStartingKey(Model):
     """
     For key, when that key is your own. null otherwise, so another person's key id is never told.
     """
@@ -196,7 +258,7 @@ class AgentCreatedByYourKey(Model):
     id: str
     live: bool
     """
-    true: the key still works, not revoked and not expired. Its holder can connect the agent again until you revoke it (DELETE /v2/keys/{id}).
+    true: the key still works, not revoked and not expired. Revoking it (DELETE /v2/keys/{id}) ends the sessions it started.
     """
     login: bool
     """
@@ -204,101 +266,53 @@ class AgentCreatedByYourKey(Model):
     """
 
 
-class AgentGateway(Model):
-    """
-    Where the agent reaches the gateway. Build the proxy URL from this and decide nothing yourself.
-    """
-
-    address: str
-    """
-    The gateway's host and port, with no scheme.
-    """
-    scheme: Annotated[Literal["http", "https"], OpenEnum]
-    """
-    The scheme of the proxy URL the agent uses: https where the gateway ends TLS for agents, else http. Use it as given.
-    """
-
-
-class AgentItem(Model):
-    allows: list[Annotated[Literal["read", "write"], OpenEnum]]
-    """
-    What you may do with the item: read, write, both, or nothing (empty).
-    """
-    example: str | None
-    """
-    A ready call through the gateway, with your access named by its variable. null when the item names no single host.
-    """
-    hosts: list[str]
-    """
-    The hosts the gateway uses this item for.
-    """
-    id: str
-    kind: Annotated[Literal["app", "api_key", "llm_key"], OpenEnum]
-    name: str
-    needs_approval: Annotated[bool, Field(alias="needsApproval")]
-    """
-    Some of what it allows waits for a person to approve the call.
-    """
-    service: str | None
-    """
-    The app or LLM provider, for example github or anthropic. null for a plain API key.
-    """
-    state: Annotated[Literal["working", "needs_reconnecting", "expired"], OpenEnum]
-    """
-    working, needs_reconnecting (a person must connect it again) or expired.
-    """
-
-
-class AgentSelf(Model):
-    expires_at: Annotated[str | None, Field(alias="expiresAt")]
-    """
-    ISO 8601. When this access stops by itself. null: it stops only when the agent is disconnected.
-    """
-    gateway: AgentGateway
-    id: str
-    name: str
-    provider: str | None
-    """
-    The agent's provider: a short lowercase label. It never decides access. null: not known.
-    """
-    runtime: str | None
-    """
-    What the agent runs on. null: not known.
-    """
-    vault: AgentSelfVault
-    """
-    The one vault this agent draws from.
-    """
-
-
-class AgentSelfVault(Model):
-    """
-    The one vault this agent draws from.
-    """
-
-    id: str
-    name: str
-
-
-class AgentSignup(Model):
-    expires_at: Annotated[str, Field(alias="expiresAt")]
+class AgentSessionSummary(Model):
+    created_at: Annotated[str, Field(alias="createdAt")]
     """
     ISO 8601.
     """
+    ended_at: Annotated[str | None, Field(alias="endedAt")]
+    """
+    ISO 8601. When it was ended. null: it was not.
+    """
+    expires_at: Annotated[str | None, Field(alias="expiresAt")]
+    """
+    ISO 8601. When the session stops by itself. null: it runs until someone ends it.
+    """
     id: str
-    name: str | None
+    kind: str | None
     """
-    The name the agent asked for. null: the server picks one.
+    Which agent this is, as it said itself: a short lowercase label such as claude, codex or cursor. It never decides access. null: not known.
     """
-    runtime: str
+    last_used_at: Annotated[str | None, Field(alias="lastUsedAt")]
     """
-    What the agent runs on.
+    ISO 8601. When the gateway last checked its token, to the minute. null: never used.
     """
+    name: str
+    provider: str | None
+    """
+    Where the agent runs: a short lowercase label. It never decides access. null: not known.
+    """
+    runtime: str | None
+    """
+    What the agent runs on, for example docker or macos. A label. null: not known.
+    """
+    service_count: Annotated[int, Field(alias="serviceCount")]
+    """
+    How many services and sources the session may use.
+    """
+    started_by: Annotated[AgentSessionStartedBy, Field(alias="startedBy")]
+    status: Annotated[Literal["live", "paused", "expired", "ended"], OpenEnum]
+    """
+    live: its token works. paused: it is not over, but its token does not work now, because the person who started it can no longer use this vault. It works again by itself when they can, and until then it can still be renamed, changed and ended. In words for a person: "Paused: <name> can no longer use this vault. It works again when they can." expired: its end date has passed. ended: someone ended it, or its key was revoked. An expired or ended session stays listed for 30 days.
+    """
+    vault: AgentSessionVault
+    vault_id: Annotated[str, Field(alias="vaultId")]
 
 
-class AgentVault(Model):
+class AgentSessionVault(Model):
     """
-    The agent's vault: its vaultId, with the name the vault list shows.
+    The session's vault: its vaultId, with the name the vault list shows.
     """
 
     id: str
@@ -307,21 +321,42 @@ class AgentVault(Model):
     The URL of the vault's image, as the vault's own answer gives it. null: it has none.
     """
     name: str
-    personal: bool
+
+
+class AnswerAccess(Model):
+    decision: Annotated[Literal["allow", "deny"], OpenEnum]
     """
-    Whether it is your personal vault. Nobody sees another person's.
+    allow: a service request adds the service to the session, and a time request moves the session's end forward by moreSeconds, never past 90 days from now. deny: nothing changes.
+    """
+    service_id: Annotated[str | None, Field(alias="serviceId")] = None
+    """
+    With allow, for a request that names what the vault lacked (wanted): the service you added for it. Not taken otherwise.
     """
 
 
 class ApiKeyCreate(Model):
     host_pattern: Annotated[str, Field(alias="hostPattern")]
+    """
+    The host the gateway sends the key to, for example `api.example.com`, or a wildcard such as `*.example.com`. Never a URL, a path, or a wildcard over a public suffix such as `*.com`.
+    """
     injection_config: Annotated[
-        HeaderInjection | QueryParamInjection | PathTemplateInjection | PathRegexInjection | None,
+        HeaderInjection | QueryParamInjection | PathTemplateInjection | PathRegexInjection,
         Field(alias="injectionConfig"),
-    ] = None
+    ]
+    """
+    Where the gateway puts the key in a call. Exactly one form:
+
+    - `headerName`, with an optional `valueFormat`: a header. `valueFormat` is the header's value with `{value}` where the key goes (`{value}` when left out). For a bearer token: `{"headerName": "Authorization", "valueFormat": "Bearer {value}"}`.
+    - `paramName`, with an optional `paramFormat`: a query parameter, formatted the same way.
+    - `pathTemplate`: the URL path. It starts with `/` and holds `{value}` once, for example `/bot{value}`. The agent sends any filler in that place.
+    - `pathRegex` and `pathReplacement`: the path rewritten by a regular expression. `pathReplacement` uses `$1` for a capture and `{value}` for the key.
+    """
     kind: Literal["api_key"] = "api_key"
     name: str
     path_pattern: Annotated[str | None, Field(alias="pathPattern")] = None
+    """
+    Only calls whose path matches, for example `/v1/*` (that path and everything under it). Left out: every path on the host.
+    """
     value: str
     """
     The key itself. Stored encrypted. No answer ever carries it back.
@@ -352,7 +387,7 @@ class App(Model):
     """
     id: str
     """
-    The app's id, for example github. An item names it.
+    The app's id, for example github. A service names it.
     """
     name: str
     setup: Annotated[Literal["ready", "needs_setup"], OpenEnum]
@@ -361,7 +396,7 @@ class App(Model):
     """
 
 
-class AppItemCreate(Model):
+class AppServiceCreate(Model):
     """
     Not made here: answers 422. Connect an app in its flow.
     """
@@ -380,8 +415,6 @@ class AppTarget(Model):
 
 
 class Approval(Model):
-    agent_id: Annotated[str | None, Field(alias="agentId")]
-    agent_name: Annotated[str | None, Field(alias="agentName")]
     app: str | None
     """
     The app the request is for. null: not a known app.
@@ -395,15 +428,17 @@ class Approval(Model):
     ISO 8601. After this the request is refused unanswered.
     """
     id: str
-    item_id: Annotated[str | None, Field(alias="itemId")]
-    """
-    The item whose permission held the request. null: no single permission did, and always_allow is refused.
-    """
     request: ApprovalRequest
+    service_id: Annotated[str | None, Field(alias="serviceId")]
+    """
+    The service an Always allow would change. Set only when the held call uses a tool of an app. null: the call is held by a key service's own level or by a rule, and always_allow is then refused.
+    """
+    session_id: Annotated[str | None, Field(alias="sessionId")]
+    session_name: Annotated[str | None, Field(alias="sessionName")]
     status: Literal["pending"] = "pending"
     tool: str | None
     """
-    The tool of that item the request uses. null with itemId.
+    The tool an Always allow would set to allow: the tool of that app the held call uses. Set with serviceId, and null with it.
     """
     vault_id: Annotated[str, Field(alias="vaultId")]
 
@@ -417,7 +452,7 @@ class ApprovalDecided(Model):
 class ApprovalDecision(Model):
     decision: Annotated[Literal["approve", "deny", "always_allow"], OpenEnum]
     """
-    approve: let this request through. deny: refuse it. always_allow: let it through and stop asking for this tool on this item.
+    approve: let this request through. deny: refuse it. always_allow: let it through and stop asking for this tool on this service (admins and the owner only).
     """
     vault: str
     """
@@ -447,14 +482,57 @@ class ApprovalRequestDetail(Model):
     text: str
 
 
-class ApproveAgentSignup(Model):
+class ApproveAgentSessionRequest(Model):
+    """
+    Send at most one of expiresIn, expiresAt and noExpiry. None: the session runs for 1 hour.
+    """
+
+    expires_at: Annotated[str | None, Field(alias="expiresAt")] = None
+    """
+    ISO 8601. When the session stops. 5 minutes to 90 days ahead.
+    """
+    expires_in: Annotated[int | None, Field(alias="expiresIn")] = None
+    """
+    How long the session runs, in seconds from now. 5 minutes to 90 days.
+    """
+    name: str | None = None
+    """
+    1 to 64 characters. Unset: the name the agent asked for, else the server picks one.
+    """
+    no_expiry: Annotated[Literal[True] | None, Field(alias="noExpiry")] = None
+    """
+    true: the session runs until someone ends it.
+    """
+    services: Literal["all"] | list[str]
+    """
+    The services the session may use: their ids, or "all" for every service the vault has now, its own and the ones shared with it. "all" never takes a source, and a service added to the vault later is not in the session. An id that is not a live service of the vault: 404, and nothing is started.
+    """
+    source_ids: Annotated[list[str] | None, Field(alias="sourceIds")] = None
+    """
+    The vault's paired password managers the session may read from, by id (GET /v2/vaults/{id}/sources). Unset: none.
+    """
     user_code: Annotated[str, Field(alias="userCode")]
     """
     The code the agent showed, with or without its dash.
     """
     vault_id: Annotated[str, Field(alias="vaultId")]
     """
-    The vault to connect the agent to. One you can use.
+    The vault to start the session on. One you can use.
+    """
+
+
+class AskAccess(Model):
+    more_seconds: Annotated[int | None, Field(alias="moreSeconds")] = None
+    """
+    How much longer you ask to run, in seconds. Send this or service.
+    """
+    reason: str | None = None
+    """
+    Why you ask, for the person who answers. At most 500.
+    """
+    service: str | None = None
+    """
+    What you ask for: the id of a service of your vault, an app's id (github), or a host with no scheme and no path (api.example.com). An app's id names the vault's service of that app when it has exactly one you lack. With none or several, and for a host, the request holds your word in wanted, and your person adds or picks the service when they allow it. Send this or moreSeconds.
     """
 
 
@@ -462,11 +540,11 @@ class AuditEntry(Model):
     action: str
     actor: AuditEntryActor | None
     """
-    The person who acted. null on a service row.
+    The person who acted. null on a system row.
     """
-    actor_kind: Annotated[Annotated[Literal["user", "service"], OpenEnum], Field(alias="actorKind")]
+    actor_kind: Annotated[Annotated[Literal["user", "system"], OpenEnum], Field(alias="actorKind")]
     """
-    user: a person acted. service: the platform acted on its own, named by serviceActor.
+    user: a person acted. system: the platform acted on its own, named by systemActor.
     """
     created_at: Annotated[str, Field(alias="createdAt")]
     id: str
@@ -474,70 +552,100 @@ class AuditEntry(Model):
     """
     What the action was about: ids and names, never a value.
     """
-    service: str
-    service_actor: Annotated[str | None, Field(alias="serviceActor")]
+    resource: str
     source: str
     status: str
+    system_actor: Annotated[str | None, Field(alias="systemActor")]
     vault_id: Annotated[str | None, Field(alias="vaultId")]
 
 
 class AuditEntryActor(Model):
     """
-    The person who acted. null on a service row.
+    The person who acted. null on a system row.
     """
 
     email: str
     user_id: Annotated[str, Field(alias="userId")]
 
 
-class CollectedAgentSignup(Model):
+class ChangeAgentSession(Model):
+    """
+    A new name, a new end, or both. Send at most one of expiresIn, expiresAt and noExpiry.
+    """
+
+    expires_at: Annotated[str | None, Field(alias="expiresAt")] = None
+    """
+    ISO 8601. When the session stops. 5 minutes to 90 days ahead.
+    """
+    expires_in: Annotated[int | None, Field(alias="expiresIn")] = None
+    """
+    How long the session runs, in seconds from now. 5 minutes to 90 days.
+    """
+    name: str | None = None
+    """
+    The new name. 1 to 64 characters.
+    """
+    no_expiry: Annotated[Literal[True] | None, Field(alias="noExpiry")] = None
+    """
+    true: the session runs until someone ends it.
+    """
+
+
+class CollectedAgentSessionRequest(Model):
     created_at: Annotated[str, Field(alias="createdAt")]
     """
     ISO 8601.
     """
-    credential: Annotated[str, Field(repr=False)]
+    ended_at: Annotated[str | None, Field(alias="endedAt")]
     """
-    The agent's credential (oc_agent_...). Shown here once. Store it now: it cannot be read again.
+    ISO 8601. When it was ended. null: it was not.
     """
     expires_at: Annotated[str | None, Field(alias="expiresAt")]
     """
-    ISO 8601. When the agent's credential stops by itself. null: it stops only when the agent is disconnected.
+    ISO 8601. When the session stops by itself. null: it runs until someone ends it.
     """
-    gateway: AgentGateway
+    gateway: SessionGateway
     id: str
     kind: str | None
     """
-    Which agent this is, as it said itself when it connected: a short lowercase label such as claude, codex or cursor. It never decides access. null: not known.
+    Which agent this is, as it said itself: a short lowercase label such as claude, codex or cursor. It never decides access. null: not known.
+    """
+    last_used_at: Annotated[str | None, Field(alias="lastUsedAt")]
+    """
+    ISO 8601. When the gateway last checked its token, to the minute. null: never used.
     """
     name: str
     provider: str | None
     """
-    The agent's provider: a short lowercase label. It never decides access. null: not known.
+    Where the agent runs: a short lowercase label. It never decides access. null: not known.
     """
     runtime: str | None
     """
-    What the agent runs on. null: not known yet.
+    What the agent runs on, for example docker or macos. A label. null: not known.
     """
+    service_count: Annotated[int, Field(alias="serviceCount")]
+    """
+    How many services and sources the session may use.
+    """
+    services: list[AgentSessionService]
+    """
+    What the session may use, by name. Never a value.
+    """
+    started_by: Annotated[AgentSessionStartedBy, Field(alias="startedBy")]
+    status: Annotated[Literal["live", "paused", "expired", "ended"], OpenEnum]
+    """
+    live: its token works. paused: it is not over, but its token does not work now, because the person who started it can no longer use this vault. It works again by itself when they can, and until then it can still be renamed, changed and ended. In words for a person: "Paused: <name> can no longer use this vault. It works again when they can." expired: its end date has passed. ended: someone ended it, or its key was revoked. An expired or ended session stays listed for 30 days.
+    """
+    token: Annotated[str, Field(repr=False, exclude=True)]
+    """
+    The session's token (oc_agent_...). Shown here once. Store it now: it cannot be read again.
+    """
+    vault: AgentSessionVault
     vault_id: Annotated[str, Field(alias="vaultId")]
 
 
 class ConfirmIdentity(Model):
     password: str
-
-
-class ConnectToken(Model):
-    created_at: Annotated[str | None, Field(alias="createdAt")]
-    """
-    ISO 8601. When it was made. null: it is off.
-    """
-    enabled: bool
-    """
-    Whether the vault's connect command works.
-    """
-    last_used_at: Annotated[str | None, Field(alias="lastUsedAt")]
-    """
-    ISO 8601, to the minute. When it last connected an agent. null: never, or it is off.
-    """
 
 
 class ConnectionTarget(Model):
@@ -547,21 +655,21 @@ class ConnectionTarget(Model):
 
 
 class Counts(Model):
-    agents: int
+    access_requests: Annotated[int, Field(alias="accessRequests")]
     """
-    The agents on those vaults.
+    The access requests of agent sessions that wait for an answer on those vaults.
     """
-    agents_never_seen: Annotated[int, Field(alias="agentsNeverSeen")]
+    service_vaults: Annotated[int, Field(alias="serviceVaults")]
     """
-    Of those, the ones /v2/agents lists with no lastSeenAt: not connected yet.
+    How many of those vaults hold at least one live service.
     """
-    item_vaults: Annotated[int, Field(alias="itemVaults")]
+    services: int
     """
-    How many of those vaults hold at least one live item.
+    Live services in those vaults. Deleted services are not counted.
     """
-    items: int
+    sessions: int
     """
-    Live items in those vaults. Deleted items are not counted.
+    The agent sessions on those vaults that are not over (live or paused).
     """
     shared_vaults: Annotated[int, Field(alias="sharedVaults")]
     """
@@ -573,103 +681,15 @@ class Counts(Model):
     """
 
 
-class CreateAgent(Model):
-    expires_at: Annotated[str | None, Field(alias="expiresAt")] = None
-    """
-    ISO 8601, at least 5 minutes and at most 90 days ahead. Unset: no expiry.
-    """
-    host: str | None = None
-    """
-    The machine's host name. With no name, the agent is named after it (with 4 hex characters added when that name is taken on the vault).
-    """
-    kind: str | None = None
-    """
-    Which agent this is: a short lowercase label such as claude, codex or cursor. It never decides access.
-    """
-    name: str | None = None
-    """
-    1 to 64 characters. Unset: the server names the agent after host, or from the runtime and 4 hex characters. With a one-use connect token that fixes a name, the token's is used.
-    """
-    provider: str | None = None
-    """
-    The agent's provider: a short lowercase label that never decides access. With a one-use connect token that fixes a provider, the token's is used.
-    """
-    replace: bool | None = None
-    """
-    Used only when the OneCLI-Agent-Credential header names an agent on another vault. true: disconnect that agent and connect a new one here.
-    """
-    runtime: Annotated[Literal["docker", "linux", "macos", "windows"], OpenEnum] | None = None
-    """
-    What the agent runs on: docker for a container, else the machine's system. Default: linux.
-    """
-    vault_id: Annotated[str | None, Field(alias="vaultId")] = None
-    """
-    The vault to connect to. Required with a key or a session. Not taken with a connect token, whose vault is fixed.
-    """
-
-
 class CreateKey(Model):
     expires_in_days: Annotated[int | None, Field(alias="expiresInDays")] = None
     """
     1 to 365. Unset: 90 days. null: no expiry.
     """
     name: str
-    permissions: list[Annotated[Literal["manage", "approve"], OpenEnum]] | None = None
+    permissions: list[Annotated[Literal["manage", "use", "approve"], OpenEnum]] | None = None
     """
     Default: manage only.
-    """
-
-
-class CreateOneUseConnectToken(Model):
-    expires_in_minutes: Annotated[int | None, Field(alias="expiresInMinutes")] = None
-    """
-    How long the token works. 1 to 60. Default: 15.
-    """
-    name: str | None = None
-    """
-    The name the agent gets, 1 to 64 characters. It wins over a name the connecting place sends. Unset: that place names the agent.
-    """
-    provider: str | None = None
-    """
-    The provider the agent gets: a short lowercase label that never decides access. It wins over one the connecting place sends.
-    """
-
-
-class CreatedAgent(Model):
-    created_at: Annotated[str, Field(alias="createdAt")]
-    """
-    ISO 8601.
-    """
-    credential: Annotated[str, Field(repr=False)]
-    """
-    The agent's credential (oc_agent_...). Shown here once. Store it now: it cannot be read again.
-    """
-    expires_at: Annotated[str | None, Field(alias="expiresAt")]
-    """
-    ISO 8601. When the agent's credential stops by itself. null: it stops only when the agent is disconnected.
-    """
-    gateway: AgentGateway
-    id: str
-    kind: str | None
-    """
-    Which agent this is, as it said itself when it connected: a short lowercase label such as claude, codex or cursor. It never decides access. null: not known.
-    """
-    name: str
-    provider: str | None
-    """
-    The agent's provider: a short lowercase label. It never decides access. null: not known.
-    """
-    runtime: str | None
-    """
-    What the agent runs on. null: not known yet.
-    """
-    vault_id: Annotated[str, Field(alias="vaultId")]
-
-
-class CreatedConnectToken(ConnectToken):
-    connect_token: Annotated[str, Field(alias="connectToken", repr=False)]
-    """
-    The connect token itself (oc_connect_...). Shown here once. Put it in the connect command now: it cannot be read again.
     """
 
 
@@ -706,6 +726,8 @@ class ErrorError(Model):
             "bad_request",
             "validation_failed",
             "unauthenticated",
+            "session_over",
+            "session_paused",
             "forbidden",
             "not_found",
             "conflict",
@@ -723,6 +745,10 @@ class ErrorError(Model):
         OpenEnum,
     ]
     details: list[ErrorDetail]
+    doc_url: Annotated[str | None, Field(alias="docUrl")] = None
+    """
+    A page that says what to do next. On a 401: how an agent gets an agent session.
+    """
     message: str
     request_id: Annotated[str | None, Field(alias="requestId")]
     """
@@ -752,166 +778,6 @@ class Health(Model):
     """
 
 
-class Item(Model):
-    allow_plain_http: Annotated[bool, Field(alias="allowPlainHttp")]
-    """
-    The gateway may send this item over plain http://. Off unless a person turns it on.
-    """
-    created_at: Annotated[str, Field(alias="createdAt")]
-    """
-    ISO 8601.
-    """
-    deleted_at: Annotated[str | None, Field(alias="deletedAt")]
-    """
-    ISO 8601. When it was deleted. null: a live item. A deleted item is listed only with deleted=true.
-    """
-    enabled: bool
-    """
-    Off: the gateway does not use the item for any agent, whatever its permissions say. Requests to its hosts go out with no credential.
-    """
-    hosts: list[str]
-    """
-    The hosts the gateway uses this item for.
-    """
-    id: str
-    kind: Annotated[Literal["app", "api_key", "llm_key"], OpenEnum]
-    last_used_at: Annotated[str | None, Field(alias="lastUsedAt")]
-    """
-    ISO 8601. When the gateway last used it for a request, to the hour. null: never used.
-    """
-    name: str
-    permission_summary: Annotated[PermissionSummary, Field(alias="permissionSummary")]
-    purge_at: Annotated[str | None, Field(alias="purgeAt")]
-    """
-    ISO 8601. When a deleted item is destroyed for good, unless restored first. null: a live item.
-    """
-    rotated_at: Annotated[str, Field(alias="rotatedAt")]
-    """
-    ISO 8601. When the value was last set: made, given a new value, or refreshed by the gateway.
-    """
-    service: str | None
-    """
-    The app or LLM provider, for example github or anthropic. null for a plain API key.
-    """
-    state: Annotated[Literal["ready", "reauth_required", "disconnected"], OpenEnum]
-    """
-    ready, reauth_required (the app must be signed in again) or disconnected.
-    """
-    vault_id: Annotated[str, Field(alias="vaultId")]
-    version: int
-    """
-    A key's current version, for If-Match on a change. 0 for an app, which has no versions.
-    """
-
-
-class ItemDetails(Item):
-    added_by: Annotated[AddedBy | None, Field(alias="addedBy")]
-    """
-    Who added the key. null: an app, not known, or that person is no longer in the organization.
-    """
-    sent_as: Annotated[str | None, Field(alias="sentAs")]
-    """
-    How the gateway sends a key, the value as dots: a header, a query parameter or a path. Built from the stored config, never from the value. null: an app, or not known.
-    """
-
-
-class ItemMove(Model):
-    vault_id: Annotated[str, Field(alias="vaultId")]
-
-
-class ItemOnOff(Model):
-    enabled: bool
-
-
-class ItemPermissions(Model):
-    item: Annotated[Literal["allow", "ask", "never"], OpenEnum] | None
-    """
-    allow: always allowed. ask: needs approval. never: refused. null: not set on this vault yet (until the move to vaults, an agent's own access still decides).
-    """
-    tools: list[ToolPermission]
-    """
-    One row per tool of the app. Empty for a key.
-    """
-
-
-class ItemPermissionsWrite(Model):
-    item: Annotated[Literal["allow", "ask", "never"], OpenEnum] | None
-    tools: list[ToolPermissionWrite] | None = None
-
-
-class ItemPlainHttp(Model):
-    allow_plain_http: Annotated[bool, Field(alias="allowPlainHttp")]
-
-
-class ItemRename(Model):
-    name: str
-
-
-class ItemUpdate(RootModel[ItemRename | ItemMove | ItemPlainHttp | ItemOnOff]):
-    root: ItemRename | ItemMove | ItemPlainHttp | ItemOnOff
-    """
-    Exactly one of name (rename), vaultId (move a key to another vault), allowPlainHttp (let the gateway send the item over plain http://) or enabled (turn the item on or off for agents).
-    """
-
-
-class ItemVersion(Model):
-    created_at: Annotated[str, Field(alias="createdAt")]
-    """
-    ISO 8601.
-    """
-    created_by_user_id: Annotated[str | None, Field(alias="createdByUserId")]
-    """
-    Who set it. null: that person was removed.
-    """
-    current: bool
-    hosts: list[str]
-    source: Annotated[Literal["inline", "onepassword"], OpenEnum]
-    """
-    inline: a value kept here. onepassword: a 1Password reference, read when used.
-    """
-    version: int
-
-
-class ItemVersionRestored(Model):
-    from_version: Annotated[int, Field(alias="fromVersion")]
-    item: Item
-    restored_created_at: Annotated[str, Field(alias="restoredCreatedAt")]
-    """
-    ISO 8601. When the restored version was first set. Older than the item's rotatedAt: an old value is back.
-    """
-    version: int
-    """
-    The new version.
-    """
-
-
-class KeptAgent(Model):
-    created_at: Annotated[str, Field(alias="createdAt")]
-    """
-    ISO 8601.
-    """
-    expires_at: Annotated[str | None, Field(alias="expiresAt")]
-    """
-    ISO 8601. When the agent's credential stops by itself. null: it stops only when the agent is disconnected.
-    """
-    gateway: AgentGateway
-    id: str
-    kind: str | None
-    """
-    Which agent this is, as it said itself when it connected: a short lowercase label such as claude, codex or cursor. It never decides access. null: not known.
-    """
-    name: str
-    provider: str | None
-    """
-    The agent's provider: a short lowercase label. It never decides access. null: not known.
-    """
-    runtime: str | None
-    """
-    What the agent runs on. null: not known yet.
-    """
-    vault_id: Annotated[str, Field(alias="vaultId")]
-
-
 class Key(Model):
     agent_kind: Annotated[str | None, Field(alias="agentKind")]
     """
@@ -935,11 +801,11 @@ class Key(Model):
     ISO 8601, to the minute. null: never used.
     """
     name: str
-    permissions: list[Annotated[Literal["manage", "approve"], OpenEnum]]
+    permissions: list[Annotated[Literal["manage", "use", "approve"], OpenEnum]]
 
 
 class CreatedKey(Key):
-    key: Annotated[str, Field(repr=False)]
+    key: Annotated[str, Field(repr=False, exclude=True)]
     """
     The key itself (oc_key_...). Shown here once. Store it now: it cannot be read again.
     """
@@ -956,10 +822,6 @@ class LlmKeyCreate(Model):
     """
     The key itself. Stored encrypted. No answer ever carries it back.
     """
-
-
-class ItemCreate(RootModel[ApiKeyCreate | LlmKeyCreate | AppItemCreate]):
-    root: ApiKeyCreate | LlmKeyCreate | AppItemCreate
 
 
 class Me(Model):
@@ -1010,37 +872,6 @@ class NetworkTarget(Model):
     kind: Literal["network"] = "network"
     method: Annotated[Literal["GET", "POST", "PUT", "PATCH", "DELETE"], OpenEnum] | None = None
     path_pattern: Annotated[str | None, Field(alias="pathPattern")] = None
-
-
-class OneUseConnectToken(Model):
-    created_at: Annotated[str, Field(alias="createdAt")]
-    """
-    ISO 8601.
-    """
-    expires_at: Annotated[str, Field(alias="expiresAt")]
-    """
-    ISO 8601. When the token stops by itself.
-    """
-    id: str
-    """
-    The token's id. Use it to turn the token off.
-    """
-    name: str | None
-    """
-    The name the agent gets. null: the connecting place names it.
-    """
-    provider: str | None
-    """
-    The provider the agent gets: a short lowercase label. null: the connecting place may send one.
-    """
-    vault_id: Annotated[str, Field(alias="vaultId")]
-
-
-class CreatedOneUseConnectToken(OneUseConnectToken):
-    connect_token: Annotated[str, Field(alias="connectToken", repr=False)]
-    """
-    The connect token itself (oc_connect_...). Shown here once. It connects one agent and then stops.
-    """
 
 
 class OrgApp(Model):
@@ -1232,7 +1063,7 @@ class OrgRuleCreate(Model):
 
 class OrgRuleIdentity(Model):
     id: str
-    type: Annotated[Literal["user", "group", "vault", "agent"], OpenEnum]
+    type: Annotated[Literal["user", "group", "vault"], OpenEnum]
 
 
 class OrgRuleNetworkTarget(Model):
@@ -1288,6 +1119,36 @@ class OrganizationName(Model):
     name: str
 
 
+class OwnService(Model):
+    allows: list[Annotated[Literal["read", "write"], OpenEnum]]
+    """
+    What you may do with the service: read, write, both, or nothing (empty).
+    """
+    app: str | None
+    """
+    The app or LLM provider, for example github or anthropic. null for a plain API key.
+    """
+    example: str | None
+    """
+    A ready call through the gateway, with your token named by its variable. null when the service names no single host.
+    """
+    hosts: list[str]
+    """
+    The hosts the gateway uses this service for.
+    """
+    id: str
+    kind: Annotated[Literal["app", "api_key", "llm_key"], OpenEnum]
+    name: str
+    needs_approval: Annotated[bool, Field(alias="needsApproval")]
+    """
+    Some of what it allows waits for a person to approve the call.
+    """
+    state: Annotated[Literal["working", "needs_reconnecting"], OpenEnum]
+    """
+    working, or needs_reconnecting: a person must sign in to the app again, or connect it again.
+    """
+
+
 class PathRegexInjection(Model):
     path_regex: Annotated[str, Field(alias="pathRegex")]
     path_replacement: Annotated[str, Field(alias="pathReplacement")]
@@ -1306,17 +1167,17 @@ class PermissionSummary(Model):
     """
     Tools that need approval.
     """
-    item: Annotated[Literal["allow", "ask", "never"], OpenEnum] | None
-    """
-    allow: always allowed. ask: needs approval. never: refused. null: not set on this vault yet (until the move to vaults, an agent's own access still decides).
-    """
     never: int
     """
     Tools refused.
     """
+    service: Annotated[Literal["allow", "ask", "never"], OpenEnum] | None
+    """
+    allow: always allowed. ask: a person approves each call first. never, on a service: the service's credential is not given to the agent session's calls, and they are sent without it. never, on a tool: the tool is refused. A service at never with a tool above never: that tool works and every other call to the service is refused. null: not set. The gateway gives agent sessions nothing from the service until a level is set, and tells the agent permission_not_set.
+    """
 
 
-class PollAgentSignup(Model):
+class PollAgentSessionRequest(Model):
     poll_token: Annotated[str, Field(alias="pollToken")]
 
 
@@ -1325,14 +1186,7 @@ class QueryParamInjection(Model):
     param_name: Annotated[str, Field(alias="paramName")]
 
 
-class RenameAgent(Model):
-    name: str
-    """
-    The new name. 1 to 64 characters.
-    """
-
-
-class ReplaceItemValue(Model):
+class ReplaceServiceValue(Model):
     value: str
     """
     The key's new value. Stored encrypted. No answer ever carries it back.
@@ -1345,6 +1199,220 @@ class SecretTarget(Model):
     secret_scope: Annotated[
         Annotated[Literal["organization", "workspace"], OpenEnum] | None, Field(alias="secretScope")
     ] = None
+
+
+class Service(Model):
+    allow_plain_http: Annotated[bool, Field(alias="allowPlainHttp")]
+    """
+    The gateway may send this service over plain http://. Off unless a person turns it on.
+    """
+    app: str | None
+    """
+    The app or LLM provider, for example github or anthropic. null for a plain API key.
+    """
+    created_at: Annotated[str, Field(alias="createdAt")]
+    """
+    ISO 8601.
+    """
+    deleted_at: Annotated[str | None, Field(alias="deletedAt")]
+    """
+    ISO 8601. When it was deleted. null: a live service. A deleted service is listed only with deleted=true.
+    """
+    enabled: bool
+    """
+    Off: the gateway does not use the service for any agent session, whatever its permissions say. Requests to its hosts go out with no credential.
+    """
+    hosts: list[str]
+    """
+    The hosts the gateway uses this service for.
+    """
+    id: str
+    kind: Annotated[Literal["app", "api_key", "llm_key"], OpenEnum]
+    last_used_at: Annotated[str | None, Field(alias="lastUsedAt")]
+    """
+    ISO 8601. When the gateway last used it for a request, to the hour. null: never used.
+    """
+    name: str
+    permission_summary: Annotated[PermissionSummary, Field(alias="permissionSummary")]
+    purge_at: Annotated[str | None, Field(alias="purgeAt")]
+    """
+    ISO 8601. When a deleted service is destroyed for good, unless restored first. null: a live service.
+    """
+    rotated_at: Annotated[str, Field(alias="rotatedAt")]
+    """
+    ISO 8601. When the value was last set: made, given a new value, or refreshed by the gateway.
+    """
+    state: Annotated[Literal["ready", "reauth_required", "disconnected"], OpenEnum]
+    """
+    ready, reauth_required (the app must be signed in again) or disconnected.
+    """
+    vault_id: Annotated[str, Field(alias="vaultId")]
+    version: int
+    """
+    A key's current version, for If-Match on a change. 0 for an app, which has no versions.
+    """
+
+
+class ServiceCreate(RootModel[ApiKeyCreate | LlmKeyCreate | AppServiceCreate]):
+    root: ApiKeyCreate | LlmKeyCreate | AppServiceCreate
+
+
+class ServiceDetails(Service):
+    added_by: Annotated[AddedBy | None, Field(alias="addedBy")]
+    """
+    Who added the key. null: an app, not known, or that person is no longer in the organization.
+    """
+    sent_as: Annotated[str | None, Field(alias="sentAs")]
+    """
+    How the gateway sends a key, the value as dots: a header, a query parameter or a path. Built from the stored config, never from the value. null: an app, or not known.
+    """
+
+
+class ServiceMove(Model):
+    vault_id: Annotated[str, Field(alias="vaultId")]
+
+
+class ServiceOnOff(Model):
+    enabled: bool
+
+
+class ServicePermissions(Model):
+    service: Annotated[Literal["allow", "ask", "never"], OpenEnum] | None
+    """
+    allow: always allowed. ask: a person approves each call first. never, on a service: the service's credential is not given to the agent session's calls, and they are sent without it. never, on a tool: the tool is refused. A service at never with a tool above never: that tool works and every other call to the service is refused. null: not set. The gateway gives agent sessions nothing from the service until a level is set, and tells the agent permission_not_set.
+    """
+    tools: list[ToolPermission]
+    """
+    One row per tool of the app. Empty for a key.
+    """
+
+
+class ServicePermissionsWrite(Model):
+    service: Annotated[Literal["allow", "ask", "never"], OpenEnum] | None
+    tools: list[ToolPermissionWrite] | None = None
+
+
+class ServicePlainHttp(Model):
+    allow_plain_http: Annotated[bool, Field(alias="allowPlainHttp")]
+
+
+class ServiceRename(Model):
+    name: str
+
+
+class ServiceUpdate(RootModel[ServiceRename | ServiceMove | ServicePlainHttp | ServiceOnOff]):
+    root: ServiceRename | ServiceMove | ServicePlainHttp | ServiceOnOff
+    """
+    Exactly one of name (rename), vaultId (move a key to another vault), allowPlainHttp (let the gateway send the service over plain http://) or enabled (turn the service on or off for agents).
+    """
+
+
+class ServiceVersion(Model):
+    created_at: Annotated[str, Field(alias="createdAt")]
+    """
+    ISO 8601.
+    """
+    created_by_user_id: Annotated[str | None, Field(alias="createdByUserId")]
+    """
+    Who set it. null: that person was removed.
+    """
+    current: bool
+    hosts: list[str]
+    source: Annotated[Literal["inline", "onepassword"], OpenEnum]
+    """
+    inline: a value kept here. onepassword: a 1Password reference, read when used.
+    """
+    version: int
+
+
+class ServiceVersionRestored(Model):
+    from_version: Annotated[int, Field(alias="fromVersion")]
+    restored_created_at: Annotated[str, Field(alias="restoredCreatedAt")]
+    """
+    ISO 8601. When the restored version was first set. Older than the service's rotatedAt: an old value is back.
+    """
+    service: Service
+    version: int
+    """
+    The new version.
+    """
+
+
+class SessionCheck(Model):
+    code: str | None
+    """
+    The error code the call itself would be answered with, when there is one. Three come with no_service, and service names the one they are about. not_in_session: the vault has the service and this session was not given it. Ask for it with POST /v2/access-requests. permission_not_set: this session has the service, but what agents may do with it is not set on the vault. permission_never: this session has the service, and the vault is set to never give it to agents. For those two there is nothing to ask for: only a person can change the permission, and then the same call works. A blocked call may carry a usage limit's code. null: none.
+    """
+    decision: Annotated[
+        Literal["allowed", "blocked", "needs_approval", "no_service", "destination_refused"],
+        OpenEnum,
+    ]
+    """
+    allowed: it would be sent with your service. blocked: it would be refused, by a rule, by no rule allowing it, by a usage limit, because the app is not available to your vault, or because it is plain http and would carry a credential. reason says which. needs_approval: a person must approve it first. no_service: it would be sent with no credential, and code says why when the vault has a service for it (see code). With no code, the vault has nothing for it. destination_refused: the gateway does not send there.
+    """
+    reason: str
+    """
+    The decision in words, with what it could not take into account.
+    """
+    rule: SessionCheckRule | None
+    """
+    The rule that decided. null: no rule did, or the rule is set above your vault and does not block.
+    """
+    service: SessionCheckService | None
+    """
+    The service the call would use, by its id. With a code of not_in_session, permission_not_set or permission_never: the service that code is about. null: none.
+    """
+
+
+class SessionCheckRequest(Model):
+    method: str
+    """
+    The HTTP method of the call you plan.
+    """
+    url: str
+    """
+    The full address of the call you plan.
+    """
+
+
+class SessionCheckRule(Model):
+    """
+    The rule that decided. null: no rule did, or the rule is set above your vault and does not block.
+    """
+
+    id: str | None
+    """
+    null for a rule set above your vault.
+    """
+    name: str
+
+
+class SessionCheckService(Model):
+    """
+    The service the call would use, by its id. With a code of not_in_session, permission_not_set or permission_never: the service that code is about. null: none.
+    """
+
+    id: str
+
+
+class SessionCheckUnknown(Model):
+    decision: Literal["unknown"] = "unknown"
+    reason: str
+
+
+class SessionGateway(Model):
+    """
+    Where the agent reaches the gateway. Build the proxy URL from this and decide nothing yourself.
+    """
+
+    address: str
+    """
+    The gateway's host and port, with no scheme.
+    """
+    scheme: Annotated[Literal["http", "https"], OpenEnum]
+    """
+    The scheme of the proxy URL the agent uses: https where the gateway ends TLS for agents, else http. Use it as given.
+    """
 
 
 class Source(Model):
@@ -1365,48 +1433,156 @@ class Source(Model):
     """
     The password manager, for example bitwarden.
     """
+    sessions_can_list: Annotated[bool, Field(alias="sessionsCanList")]
+    """
+    true: an agent session uses this source only when it lists it. false: it is used through keys that point at it, by every agent session that has the key, and a session cannot list it.
+    """
     status: str
     """
     The pairing's state, as the gateway wrote it. Today always "paired": unpairing removes the row.
     """
 
 
-class StartAgentSignup(Model):
+class StartAgentSession(Model):
+    """
+    Send at most one of expiresIn, expiresAt and noExpiry. None: the session runs for 1 hour.
+    """
+
+    expires_at: Annotated[str | None, Field(alias="expiresAt")] = None
+    """
+    ISO 8601. When the session stops. 5 minutes to 90 days ahead.
+    """
+    expires_in: Annotated[int | None, Field(alias="expiresIn")] = None
+    """
+    How long the session runs, in seconds from now. 5 minutes to 90 days.
+    """
     kind: str | None = None
     """
     Which agent this is: a short lowercase label such as claude, codex or cursor. It never decides access.
     """
     name: str | None = None
     """
-    1 to 64 characters. Unset: the server picks one from the runtime and 4 hex characters.
+    1 to 64 characters. Unset: the server names it from its kind or runtime and 4 hex characters.
     """
-    runtime: Annotated[Literal["docker", "linux", "macos", "windows"], OpenEnum] | None = None
+    no_expiry: Annotated[Literal[True] | None, Field(alias="noExpiry")] = None
     """
-    What the agent runs on: docker for a container, else the machine's system. Default: linux.
+    true: the session runs until someone ends it.
+    """
+    provider: str | None = None
+    """
+    Where the agent runs: a short lowercase label. It never decides access.
+    """
+    runtime: str | None = None
+    """
+    What the agent runs on, for example docker or macos. A label.
+    """
+    services: Literal["all"] | list[str]
+    """
+    The services the session may use: their ids, or "all" for every service the vault has now, its own and the ones shared with it. "all" never takes a source, and a service added to the vault later is not in the session. An id that is not a live service of the vault: 404, and nothing is started.
+    """
+    source_ids: Annotated[list[str] | None, Field(alias="sourceIds")] = None
+    """
+    The vault's paired password managers the session may read from, by id (GET /v2/vaults/{id}/sources). Unset: none.
+    """
+    vault_id: Annotated[str | None, Field(alias="vaultId")] = None
+    """
+    The vault the session is on, by id. One you can use. Send this or vaultName.
+    """
+    vault_name: Annotated[str | None, Field(alias="vaultName")] = None
+    """
+    The vault by its name, any case, among the vaults you can use. Send this or vaultId. Two vaults of that name: 409. A name that none of the vaults you can use has: 404, whether or not another vault has it.
     """
 
 
-class StartedAgentSignup(Model):
+class StartAgentSessionRequest(Model):
+    kind: str | None = None
+    """
+    Which agent you are: a short lowercase label such as claude, codex or cursor. It never decides access.
+    """
+    name: str | None = None
+    """
+    The name you ask for, 1 to 64 characters, with no control or invisible characters and no line break. Your person sees it as your own words and may change it. Unset: the server picks one.
+    """
+    runtime: str | None = None
+    """
+    What you run on, for example docker or macos. A label your person sees.
+    """
+
+
+class StartedAgentSession(Model):
+    created_at: Annotated[str, Field(alias="createdAt")]
+    """
+    ISO 8601.
+    """
+    ended_at: Annotated[str | None, Field(alias="endedAt")]
+    """
+    ISO 8601. When it was ended. null: it was not.
+    """
+    expires_at: Annotated[str | None, Field(alias="expiresAt")]
+    """
+    ISO 8601. When the session stops by itself. null: it runs until someone ends it.
+    """
+    gateway: SessionGateway
+    id: str
+    kind: str | None
+    """
+    Which agent this is, as it said itself: a short lowercase label such as claude, codex or cursor. It never decides access. null: not known.
+    """
+    last_used_at: Annotated[str | None, Field(alias="lastUsedAt")]
+    """
+    ISO 8601. When the gateway last checked its token, to the minute. null: never used.
+    """
+    name: str
+    provider: str | None
+    """
+    Where the agent runs: a short lowercase label. It never decides access. null: not known.
+    """
+    runtime: str | None
+    """
+    What the agent runs on, for example docker or macos. A label. null: not known.
+    """
+    service_count: Annotated[int, Field(alias="serviceCount")]
+    """
+    How many services and sources the session may use.
+    """
+    services: list[AgentSessionService]
+    """
+    What the session may use, by name. Never a value.
+    """
+    started_by: Annotated[AgentSessionStartedBy, Field(alias="startedBy")]
+    status: Annotated[Literal["live", "paused", "expired", "ended"], OpenEnum]
+    """
+    live: its token works. paused: it is not over, but its token does not work now, because the person who started it can no longer use this vault. It works again by itself when they can, and until then it can still be renamed, changed and ended. In words for a person: "Paused: <name> can no longer use this vault. It works again when they can." expired: its end date has passed. ended: someone ended it, or its key was revoked. An expired or ended session stays listed for 30 days.
+    """
+    token: Annotated[str, Field(repr=False, exclude=True)]
+    """
+    The session's token (oc_agent_...). Shown here once. Store it now: it cannot be read again.
+    """
+    vault: AgentSessionVault
+    vault_id: Annotated[str, Field(alias="vaultId")]
+
+
+class StartedAgentSessionRequest(Model):
     expires_at: Annotated[str, Field(alias="expiresAt")]
     """
-    ISO 8601. The sign-up ends then, approved or not.
+    ISO 8601. The request ends then, approved or not.
     """
     id: str
     interval: int
     """
     Seconds to leave between two polls.
     """
-    poll_token: Annotated[str, Field(alias="pollToken", repr=False)]
+    poll_token: Annotated[str, Field(alias="pollToken", repr=False, exclude=True)]
     """
     Yours alone: send it when you poll. Shown here once. Never show it to anyone.
     """
     user_code: Annotated[str, Field(alias="userCode")]
     """
-    Show this to your person. They type it at verificationUrl. 8 letters in two groups of four.
+    Always show this to your person, next to verificationUrl. The page at the link shows a code: your person goes on only when it is this one. 8 letters in two groups of four.
     """
     verification_url: Annotated[str, Field(alias="verificationUrl")]
     """
-    Where your person signs in and types the code.
+    Where your person signs in. The link carries the code, so the page shows it for your person to compare with userCode as you printed it. Show both: a person who was sent a link by somebody else then sees a code that is not on their own screen.
     """
 
 
@@ -1418,7 +1594,7 @@ class ToolPermission(Model):
     """
     level: Annotated[Literal["allow", "ask", "never"], OpenEnum] | None
     """
-    allow: always allowed. ask: needs approval. never: refused. null: not set on this vault yet (until the move to vaults, an agent's own access still decides).
+    allow: always allowed. ask: a person approves each call first. never, on a service: the service's credential is not given to the agent session's calls, and they are sent without it. never, on a tool: the tool is refused. A service at never with a tool above never: that tool works and every other call to the service is refused. null: not set. The gateway gives agent sessions nothing from the service until a level is set, and tells the agent permission_not_set.
     """
     name: str
     """
@@ -1433,16 +1609,19 @@ class ToolPermissionWrite(Model):
 
 
 class Usage(Model):
-    by_agent: Annotated[list[UsageByAgentItem], Field(alias="byAgent")]
     by_day: Annotated[list[UsageByDayItem], Field(alias="byDay")]
     """
     One entry per day, oldest first, today last. A day with no request is there with 0.
     """
-    by_item: Annotated[list[UsageByItemItem], Field(alias="byItem")]
-    """
-    Today's (UTC) most used items, at most 5, most first. Only live items in vaults you can use now. A request counts once for each item it used.
-    """
     by_result: Annotated[list[UsageByResultItem], Field(alias="byResult")]
+    by_service: Annotated[list[UsageByServiceItem], Field(alias="byService")]
+    """
+    Today's (UTC) most used services, at most 5, most first. Only live services in vaults you can use now. A request counts once for each service it used.
+    """
+    by_session: Annotated[list[UsageBySessionItem], Field(alias="bySession")]
+    """
+    The busiest agent sessions of the span, at most 50, busiest first, ties by id. A session past the 50 is not listed: its requests are still in total and in the other counts.
+    """
     by_vault: Annotated[list[UsageByVaultItem], Field(alias="byVault")]
     days: int
     """
@@ -1453,15 +1632,6 @@ class Usage(Model):
     More counts by name, when the server has any to add. Empty otherwise.
     """
     total: int
-
-
-class UsageByAgentItem(Model):
-    agent_id: Annotated[str, Field(alias="agentId")]
-    agent_name: Annotated[str | None, Field(alias="agentName")]
-    """
-    null: the agent was removed since.
-    """
-    count: int
 
 
 class UsageByDayItem(Model):
@@ -1486,17 +1656,26 @@ class UsageByDayItemByResult(Model):
     blocked: int
 
 
-class UsageByItemItem(Model):
-    count: int
-    item_id: Annotated[str, Field(alias="itemId")]
-    name: str
-
-
 class UsageByResultItem(Model):
     count: int
     result: Annotated[Literal["allowed", "blocked", "approval", "rate_limited"], OpenEnum] | None
     """
     null: older rows, written before this was kept.
+    """
+
+
+class UsageByServiceItem(Model):
+    count: int
+    name: str
+    service_id: Annotated[str, Field(alias="serviceId")]
+
+
+class UsageBySessionItem(Model):
+    count: int
+    session_id: Annotated[str, Field(alias="sessionId")]
+    session_name: Annotated[str | None, Field(alias="sessionName")]
+    """
+    null: the session was deleted since.
     """
 
 
@@ -1511,16 +1690,18 @@ class UserRuleIdentity(Model):
 
 
 class Vault(Model):
-    agent_count: Annotated[int, Field(alias="agentCount")]
+    can_manage: Annotated[bool, Field(alias="canManage")]
+    """
+    Whether you may rename, delete and share this vault. false: you can use it and its services, and a person who manages it makes the changes.
+    """
     created_at: Annotated[str, Field(alias="createdAt")]
     """
     ISO 8601.
     """
     id: str
-    item_count: Annotated[int, Field(alias="itemCount")]
     last_used_at: Annotated[str | None, Field(alias="lastUsedAt")]
     """
-    ISO 8601. The newest use of any item in the vault that is not deleted. null: never used.
+    ISO 8601. The newest use of any service in the vault that is not deleted. null: never used.
     """
     logo_url: Annotated[str | None, Field(alias="logoUrl")]
     """
@@ -1532,12 +1713,13 @@ class Vault(Model):
     """
     members: list[VaultMember]
     """
-    The first few people who can use the vault, oldest access first: the people it is shared with and the members of groups it is shared with. At most 5. A personal vault lists its person only.
+    The first few people who can use the vault, oldest access first: the people it is shared with and the members of groups it is shared with. At most 5.
     """
     name: str
-    personal: bool
+    service_count: Annotated[int, Field(alias="serviceCount")]
+    session_count: Annotated[int, Field(alias="sessionCount")]
     """
-    Whether the vault is your personal vault: only you and your agents use it. It cannot be renamed, deleted or shared, and it goes when you leave the organization. Nobody sees another person's personal vault.
+    The vault's agent sessions that are not over (live or paused).
     """
     slug: str | None
 
@@ -1569,12 +1751,12 @@ class VaultName(Model):
 class VaultRuleIdentity(Model):
     id: str
     """
-    A vault's id. Never a personal vault.
+    A vault's id.
     """
     type: Literal["vault"] = "vault"
 
 
-class VerifyAgentSignup(Model):
+class VerifyAgentSessionRequest(Model):
     user_code: Annotated[str, Field(alias="userCode")]
     """
     The code the agent showed, with or without its dash.

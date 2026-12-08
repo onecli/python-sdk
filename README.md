@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  Official Python SDK for <a href="https://onecli.sh">OneCLI</a>. Keep credentials in vaults, connect agents to them, and let agents call APIs through the OneCLI gateway without ever seeing a secret.
+  Official Python SDK for <a href="https://onecli.sh">OneCLI</a>. Keep keys and app connections in vaults, start agent sessions for the services you choose, and let agents call APIs through the OneCLI gateway without ever seeing a secret.
 </p>
 
 <p align="center">
@@ -32,20 +32,20 @@
 pip install onecli-sdk
 ```
 
-You install `onecli-sdk` and import `onecli` (`from onecli import OneCLI`). Python 3.11 or later. It needs `httpx2`, `anyio` and `pydantic` 2. Every call is there twice: `OneCLI` blocks, `AsyncOneCLI` is the same with `await`, on asyncio or trio. This is the Python twin of the Node SDK, [`@onecli-sh/sdk`](https://github.com/onecli/node-sdk) 4.1: the same calls, checks, retries and errors, with Python names.
+You install `onecli-sdk` and import `onecli` (`from onecli import OneCLI`). Python 3.11 or later. It needs `httpx2`, `anyio` and `pydantic` 2. Every call is there twice: `OneCLI` blocks, `AsyncOneCLI` is the same with `await`, on asyncio or trio. This is the Python twin of the Node SDK, [`@onecli-sh/sdk`](https://github.com/onecli/node-sdk): the same calls, checks, retries and errors, with Python names.
 
 ## Two parts, one package
 
-The SDK has an **owner part** and an **agent part**. The key you hold picks the part.
+A vault holds **services**: keys and app connections. An **agent session** is a token for chosen services of one vault, with an end date. The SDK has an **owner part** and a **session's own part**. The key you hold picks the part.
 
 | Part | Made with | Key | Can |
 | --- | --- | --- | --- |
-| Owner | `OneCLI(key=...)` | a managing key (`oc_key_...`) | manage vaults, items, agents and approvals |
-| Agent | `OneCLI.agent()` | the agent's credential (`oc_agent_...`) | see its own vault's items, check a call, ask for an item, set up a sandbox |
+| Owner | `OneCLI(key=...)` | a managing key (`oc_key_...`) | manage vaults and services, start and end agent sessions, answer requests |
+| The session's own | `OneCLI.agent_session()` | the session's token (`oc_agent_...`) | see the services it was given, check a call, ask a person for one more service or more time, set up a sandbox, end itself |
 
-A key of the wrong kind raises at once, before any network call, and the message names the right part. The server checks every call anyway: an agent credential never reaches an owner call.
+A key of the wrong kind raises at once, before any network call, and the message names the right part. The server checks every call anyway: a session's token never reaches an owner call, and a session can never give itself a service or more time.
 
-No key at all? [`OneCLI.sign_up()`](#an-agent-that-signs-up-with-no-key) asks a person to connect your agent, and they pick its vault.
+No key at all? [`OneCLI.request_session()`](#an-agent-that-asks-for-a-session-with-no-key) asks a person to start a session for your agent, and they pick its vault and services.
 
 ## Owner part
 
@@ -57,7 +57,7 @@ from onecli import OneCLI
 with OneCLI(key=os.environ["ONECLI_API_KEY"]) as onecli:
     vault = onecli.vaults.create(name="ci")
 
-    onecli.items.create(
+    stripe = onecli.services.create(
         vault.id,
         kind="api_key",
         name="Stripe test key",
@@ -67,11 +67,11 @@ with OneCLI(key=os.environ["ONECLI_API_KEY"]) as onecli:
     )
 ```
 
-No answer ever carries an item's value. Answers are pydantic models with Python names (`vault.created_at`). `model_dump(by_alias=True)` gives the API's own names, and a field this version does not know yet is kept in `model_extra`. A nested input, such as `injection_config` or a rule's `targets`, takes a model from `onecli.types` or a plain dict, with Python or API names. Every owner call is in the [table below](#owner-calls).
+No answer ever carries a service's value. Answers are pydantic models with Python names (`vault.created_at`). `model_dump(by_alias=True)` gives the API's own names, and a field this version does not know yet is kept in `model_extra`. A nested input, such as `injection_config` or a rule's `targets`, takes a model from `onecli.types` or a plain dict, with Python or API names. Every owner call is in the [table below](#owner-calls).
 
 `with` closes the client's connections at the end (or call `close()`, `aclose()` for `AsyncOneCLI`).
 
-The same with `AsyncOneCLI`:
+`AsyncOneCLI` has every call too. Here it reads the vault made above:
 
 ```python
 import asyncio
@@ -81,147 +81,284 @@ from onecli import AsyncOneCLI
 
 async def main() -> None:
     async with AsyncOneCLI() as onecli:  # the key from ONECLI_API_KEY
-        vault = await onecli.vaults.create(name="ci")
-        async for item in onecli.items.iterate(vault.id):
-            print(item.name)
+        vault = await onecli.vaults.get_by_name("ci")
+        async for service in onecli.services.iterate(vault.id):
+            print(service.name)
 
 
 asyncio.run(main())
 ```
 
-## An agent for a sandbox
+## An agent session for a sandbox
 
-`agents.create` answers everything a sandbox needs to call APIs through the gateway. `Sandbox` below stands for your sandbox provider's own SDK. Each one has its own names for the two options.
+`agent_sessions.create` starts a session and answers everything a sandbox needs to call APIs through the gateway. `Sandbox` below stands for your sandbox provider's own SDK. Each one has its own names for the two options.
 
 ```python
-with onecli.agents.create(vault_name="ci", ttl_seconds=3600) as agent:
+with onecli.agent_sessions.create(
+    vault_name="ci",
+    services=[stripe.id],  # or "all"
+    ttl_seconds=3600,
+) as session:
     sandbox = Sandbox.create(
-        env=agent.env,  # proxy settings, certificate paths and the agent's credential
-        allowed_hosts=agent.allow_hosts,  # the gateway and the API, nothing else
+        env=session.env,  # proxy settings, certificate paths and the session's token
+        allowed_hosts=session.allow_hosts,  # the gateway and the API, nothing else
     )
-    sandbox.run(agent.setup_command)  # once, before the first call
-    sandbox.run("curl https://api.stripe.com/v1/balance")  # the gateway adds the key
+    sandbox.exec(session.setup_command)  # once, before the first call
+    sandbox.exec("curl https://api.stripe.com/v1/balance")  # the gateway adds the key
 
-# Leaving the block disconnects the agent.
+# Leaving the block ends the session.
 ```
 
-With `AsyncOneCLI`: `async with await onecli.agents.create(...) as agent:`. Without a `with` block, call `agent.disconnect()` in a `finally`.
+With `AsyncOneCLI`: `async with await onecli.agent_sessions.create(...) as session:`. Without a `with` block, call `session.end()` in a `finally`.
+
+### Which services
+
+`services` is required. There is no default.
+
+- A list of service ids: the session may use those and nothing else. `onecli.services.list(vault.id)` gives the ids. An empty list starts a session with no service.
+- `"all"`: every service the vault has now. A service added to the vault later is not in the session.
+- `source_ids`: the vault's paired password managers the session may read from, by id (`onecli.vaults.sources(vault.id)`). `"all"` never takes one. Only a source whose `sessions_can_list` is true can be listed. One that is false is used through the keys that point at it, by every session that has the key, and listing it answers 422 with `source_not_listable` in `error.details[0].issue`.
+
+Leaving `services` out is a type error, and at run time a `TypeError` before any call. The server refuses such a call too (422) and starts nothing. The SDK never reads a missing list as `"all"`.
+
+Each of a session's services says whether it is `shared`: `True` for a service of the organization that is shared with the vault. Such a service is not the vault's own, so `services.list(vault_id)` does not list it. A session's services can change while it runs: `agent_sessions.add_service(id, service_id)` and `agent_sessions.remove_service(id, service_id)`, or a person [allows a request](#access-requests) the session made.
+
+### What the session gives you
 
 | Member | What it is |
 | --- | --- |
-| `agent.env` | The environment variables for the sandbox, as a new `dict` on each read. It holds the credential: do not log it. |
-| `agent.setup_command` | One shell line to run once in the sandbox. It writes the certificate files that `env` points at. It holds no secret, and running it again is safe. Where a command is a list of arguments: `["sh", "-c", agent.setup_command]`. |
-| `agent.allow_hosts` | The hosts the sandbox must reach: the gateway and the API. Enough for an allow list. |
-| `agent.base_url(host)` | A base URL on the gateway for one API, for a client that cannot use the proxy settings. See [below](#a-client-that-cannot-use-a-proxy). |
-| `agent.disconnect()` | Disconnects the agent, and its credential stops working. Safe to call twice, and from two threads or tasks at once. An agent already gone counts as disconnected. |
-| `agent.credential` | The credential itself (`oc_agent_...`). It cannot be read again later. |
+| `session.env` | The environment variables for the sandbox, as a new `dict` on each read. It holds the token: do not log it. |
+| `session.setup_command` | One shell line to run once in the sandbox. It writes the certificate files that `env` points at. It holds no secret and takes none as an argument: the script reads the token from the environment. Running it again is safe. Where a command is a list of arguments: `["sh", "-c", session.setup_command]`. |
+| `session.allow_hosts` | The hosts the sandbox must reach: the gateway and the API. Enough for an allow list. |
+| `session.base_url(host)` | A base URL on the gateway for one API, for a client that cannot use the proxy settings. See [below](#a-client-that-cannot-use-a-proxy). |
+| `session.end()` | Ends the session. Its token stops working at once for new requests. A connection already open stops on its next request. Everything else the session has open is closed: a response still streaming, a WebSocket, a tunnel, a database connection. Closing starts within 10 seconds, or within 70 seconds if the gateway could not be told. A response still streaming arrives broken, not whole. One that ends within a second of starting may still arrive whole. A database statement in flight is cancelled. Safe to call twice, and from two threads or tasks at once. A session already over counts as ended. A server that does not know the token does not: `end()` then raises, since the session may live on (check `ONECLI_URL`). |
+| `session.token` | The token itself (`oc_agent_...`). It is shown once, here: it cannot be read again later. |
+| `session.id`, `name`, `vault`, `services`, `status`, `expires_at`, ... | The session as it started. Read `agent_sessions.get(session.id)` for how it is now. |
 
 Good to know:
 
-- Give `agent.env` when the sandbox is made, so every command in it has the settings.
+- Give `session.env` when the sandbox is made, so every command in it has the settings.
 - Until `setup_command` has run, HTTPS calls in the sandbox fail with a certificate error.
 - The sandbox needs `sh`, `curl` and the system's root certificates (the `ca-certificates` package).
-- `repr(agent)` shows `'[redacted]'` for the credential and leaves `env` out. `str(agent)` is `ConnectedAgent(<id>)`. An agent, like a client, cannot be pickled.
-- When disconnecting fails as the `with` block ends, that error is raised, with the block's own error as its context. When the block was cancelled or interrupted, the cancel goes on and the failure is added to it as a note.
-- The certificate files go to `/tmp/onecli` in the sandbox. For another folder, pass `home="/an/absolute/path"` to `agents.create`.
-- The sandbox must be able to reach the API address your client uses. `agent.env` passes it on as `ONECLI_API_HOST`.
+- `repr(session)` shows `'[redacted]'` for the token and leaves `env` out. `str(session)` is `AgentSession(<id>)`. A session, like a client, cannot be pickled.
+- The certificate files go to `/tmp/onecli` in the sandbox. For another folder, pass `home="/an/absolute/path"` to `agent_sessions.create`.
+- The sandbox must be able to reach the API address your client uses. `session.env` passes it on as `ONECLI_API_HOST`.
+- When the end fails as the `with` block leaves, that error is raised. When the block raised an error of its own, or was cancelled or interrupted, that one goes on and the failed end is dropped: call `session.end()` yourself to hear of it. The end runs even when the block was cancelled. The Node SDK always drops a failed end on the way out of a scope.
+- `agent_sessions.create` is never sent twice by the SDK after it may have run, and you should not wrap it in a retry of your own: see [Retries](#retries-timeouts-and-request-ids).
 
 ### What works through the gateway
 
-Checked with the hosted gateway, in a sandbox that allows only `agent.allow_hosts`:
+Checked with the hosted gateway, in a sandbox that allows only `session.allow_hosts`:
 
 | Client | Works |
 | --- | --- |
 | `curl`, `git`, `pip`, `uv`, Python `requests`, `httpx2` | Yes |
-| `wget`, Python `urllib` | No. They cannot use an HTTPS proxy. Use `agent.base_url(host)`. |
+| Node `fetch`, Node 22.21 and later | Yes |
+| Node `fetch`, an older Node (20, or 22 before 22.21) | No. It does not read the proxy from the environment, so the call goes straight to the host with no credential, or is blocked where the sandbox allows only `session.allow_hosts`. Use `session.base_url(host)`, or a newer Node. |
+| `wget`, Python `urllib` | No. They cannot use an HTTPS proxy. Use `session.base_url(host)`. |
 
-The SDK itself goes straight to the API: `agent.env` names the API in `NO_PROXY`. The Node SDK's README covers the clients of other languages.
+The SDK itself goes straight to the API: `session.env` names the API in `NO_PROXY`, and the SDK's own client never takes the gateway as its proxy, also in a shell that `onecli connect` set up. A company proxy is still used. Inside `onecli run` the agent holds no token, so the SDK's session part cannot be used there: use the onecli commands. Under --enforce nothing but the gateway is reachable, so the SDK cannot call the OneCLI API at all. The Node SDK's README covers the clients of other languages.
 
-Call `https://` addresses. The gateway refuses a plain `http://` call to a host that has an item (403 `cleartext_refused`), so a key never travels in clear text.
+Call `https://` addresses. The gateway refuses a plain `http://` call to a host that has a service (403 `cleartext_refused`), so a key never travels in clear text.
 
-### How long the agent lives
+### How long the session runs
 
 ```python
-onecli.agents.create(vault_id=vault_id)  # stops by itself after 1 hour
-onecli.agents.create(vault_id=vault_id, ttl_seconds=4 * 3600)  # 5 minutes to 90 days
-onecli.agents.create(vault_id=vault_id, expires_at=run_ends)  # an aware datetime, or ISO 8601
-onecli.agents.create(vault_id=vault_id, no_expiry=True)  # until it is disconnected
+onecli.agent_sessions.create(vault_id=vault_id, services=services)  # stops by itself after 1 hour
+onecli.agent_sessions.create(
+    vault_id=vault_id, services=services, ttl_seconds=4 * 3600
+)  # 5 minutes to 90 days
+onecli.agent_sessions.create(
+    vault_id=vault_id, services=services, expires_at=run_ends
+)  # an aware datetime, or ISO 8601
+onecli.agent_sessions.create(
+    vault_id=vault_id, services=services, no_expiry=True
+)  # until someone ends it
+
+onecli.agent_sessions.extend(session.id, ttl_seconds=2 * 3600)  # a new end, counted from now
 ```
 
-Give at most one of the three. Set the lifetime above your longest run: when it ends, the sandbox's calls start to fail. With `ttl_seconds` the agent lives at least that long, and a few seconds more. A `datetime` with no timezone is refused: it could be any of 24 moments.
+Give at most one of the three (`extend` takes exactly one). Set the lifetime above your longest run: when it ends, the sandbox's calls start to fail. The server counts the time. A `datetime` with no timezone is refused: it could be any of 24 moments. A session started with a key never ends after the key does: its end is moved in to the key's, and `expires_at` in the answer says when. Revoking the key ends the sessions it started.
 
-An agent that has ended (its lifetime ran out, or it was disconnected) fails the same way everywhere, from the next call on:
+A session is `live`, `paused`, `expired` (its end date passed) or `ended` (someone ended it). A `paused` one is not over, but its token does not work now, because the person who started it can no longer use the vault. It works again by itself when they can, and until then it can still be renamed, changed and ended. One that is paused or over fails the same way everywhere, from the next call on:
 
 - Through the proxy, the gateway refuses the tunnel with 407. `curl` exits with code 56 (`CONNECT tunnel failed, response 407`).
-- `agent.base_url(host)` and the API answer 401 `unauthenticated`.
-- `onecli.agents.get(agent_id)` shows `status="expired"` for one that ran out, until it is disconnected.
+- `session.base_url(host)` and the API answer 401. To the session's own token the API says why in `error.code`: `session_over` (it ended or ran out: start a new one) or `session_paused` (do not start a new one: the same token works again when the person who started it can use the vault again). `end()` on a paused session raises that 401, because the session is not over. A person or a key ends it with `agent_sessions.end(id)`.
+- It stays listed for 30 days: `agent_sessions.list(status="ended")`. It cannot be changed or started again (409).
 
-Make a new agent to go on.
+Start a new session to go on.
+
+### A session's name
+
+`name` is a label. Two live sessions on one vault cannot have the same name. A name that a live session on the vault has answers 409, and `error.details[0].issue` is `"name_taken"`. The name of a session that ended or ran out is free at once.
 
 ### A vault by name
 
-`vault_name` takes the vault's exact name, capital letters too. `onecli.vaults.get_by_name(name)` is the same lookup on its own. Both raise when no vault has the name, and when more than one has it: names are not unique, ids are. Give `vault_id` or `vault_name`, never both.
+`vault_name` is sent to the server, which finds the vault among the ones you can use. Two vaults of that name: the call fails with 409, so use `vault_id`. Give `vault_id` or `vault_name`, never both. `onecli.vaults.get_by_name(name)` finds a vault by its exact name on its own, and raises when none or more than one has it.
 
-### Words that describe an agent
+### Words that describe the agent
 
-These show in the dashboard and in the activity list. None of them decides what the agent may do: its vault does.
+These show in the dashboard and in the activity list. None of them decides what the session may use: its services do.
 
 | Field | What it is |
 | --- | --- |
-| `name` | The agent's name. Left out: the agent is named after `host`, or the server picks a name. |
-| `runtime` | What the agent runs on: `docker`, `linux`, `macos` or `windows`. |
-| `host` | The machine's host name. |
+| `name` | The session's name. Left out: the server picks one. |
+| `runtime` | What the agent runs on: a short label in small letters, such as `docker` or `macos`. |
 | `provider` | Where it runs: a short label in small letters, such as `e2b`. |
 | `kind` | Which agent it is: a short label in small letters, such as `claude` or `codex`. |
 
 ### A client that cannot use a proxy
 
-`agent.base_url("api.example.com")` gives `https://<gateway>/r/api.example.com`. Set it as the client's base URL and send the agent's credential as `Authorization: Bearer`. The gateway takes the credential off and adds the real key, as it does through the proxy. No certificate and no setup command are needed, and `agent.env` lets a call to the gateway skip the proxy.
+`session.base_url("api.example.com")` gives `https://<gateway>/r/api.example.com`. Set it as the client's base URL and send the session's token as `Authorization: Bearer`. The gateway takes the token off and adds the real key, as it does through the proxy. No certificate and no setup command are needed, and `session.env` lets a call to the gateway skip the proxy.
 
 - The client must be able to send `Authorization: Bearer`. One that can only send its key in another header, such as `x-api-key`, cannot use this.
-- A host with no item in the agent's vault answers 403. The body's error is `credential_not_found`, with a `secret_url` for adding the item, and `parse_gateway_error(body)` reads it. The `X-OneCLI-Decision` header says `no_credential`.
+- A host the session has no service for is refused. See [What the gateway says](#what-the-gateway-says).
 
-## An agent that signs up, with no key
+## An agent that asks for a session, with no key
 
-Your code holds no managing key here. It asks to be connected, and a person approves it in the dashboard and picks the vault. It is what `onecli connect` does with no token.
+Your code holds no managing key and no token here. It asks for a session, and a person approves it in the dashboard and picks the vault, the services and the end. It is what `onecli connect` does.
 
 ```python
 from onecli import OneCLI
 
-signup = OneCLI.sign_up(name="research-bot", runtime="linux", kind="claude")
-print(f"Open {signup.verification_url} and type {signup.user_code}")
+request = OneCLI.request_session(name="research-bot", runtime="linux", kind="claude")
+print(f"Open {request.verification_url}")
+print(
+    f"The page shows a code. It must be {request.user_code}: "
+    "if it shows another, they should not go on."
+)
 
-agent = signup.wait()  # polls until your person decides
-save_credential(agent.credential)  # shown once: keep it now, somewhere safe
+session = request.wait()  # polls until your person decides
+save_token(session.token)  # shown once: keep it now, somewhere safe
 
-sandbox = Sandbox.create(env=agent.env, allowed_hosts=agent.allow_hosts)
-sandbox.exec(agent.setup_command)
+sandbox = Sandbox.create(env=session.env, allowed_hosts=session.allow_hosts)
+sandbox.exec(session.setup_command)
 ```
 
-- Your person opens `verification_url`, signs in, types `user_code`, picks a vault and approves. What the agent may use is their choice.
-- A sign-up lasts 15 minutes (`expires_at`). `wait()` polls every `interval` seconds, as the server asks, slows down when the server says so, and stops by itself after the sign-up ends.
-- `wait()` raises `OneCLIApiError` with `code` `access_denied` when your person says no, and `expired_token` when the sign-up is over: start a new one. When the server no longer has the sign-up (a computer that slept past its end), it raises a `OneCLIError` that says so, from the server's answer. After any other error, call `wait()` again. With `AsyncOneCLI`, `await AsyncOneCLI.sign_up(...)` and `await signup.wait()`, and cancel the task to stop waiting.
-- The answer is a `SandboxAgent`: `env`, `setup_command`, `allow_hosts`, `base_url(host)` and `credential`, as [above](#an-agent-for-a-sandbox). It has no `disconnect()`: your person disconnects it in the dashboard, or a managing key does with `agents.disconnect(agent.id)`.
-- `sign_up` is sent once, and again only when the server was too busy to start it (429): a second try could start a second sign-up. The server limits how many sign-ups one address can start, and its 429 says when to try again.
-- Neither `repr()`, `str()`, `vars()` nor a pickle shows the poll token of a sign-up or the credential of the agent.
-- Two `wait()` calls at once make one poll: the second waits for the first. After a failure it tries again itself, as the agent's `disconnect()` does. The Node SDK's second call shares the first one's failure.
-- Next time, start from the saved credential, as below.
+- Your person opens `verification_url`, signs in, checks that the page shows `user_code` (or types it, if they opened the page without the link), picks a vault and its services, and approves. What the session may use is their choice.
+- A request lasts 15 minutes (`expires_at`). `wait()` polls every `interval` seconds, as the server asks, slows down when the server says so, and stops by itself after the request ends.
+- `wait()` raises `OneCLIApiError` with `code` `access_denied` when your person says no, and `expired_token` when the request is over: start a new one. When the server no longer has the request (a computer that slept past its end), it raises a `OneCLIError` that says so, from the server's answer. After any other error, call `wait()` again. With `AsyncOneCLI`, `await AsyncOneCLI.request_session(...)` and `await request.wait()`, and cancel the task to stop waiting.
+- The answer is an `AgentSession`, as [above](#what-the-session-gives-you). `session.end()` ends it with its own token.
+- `request_session` is sent once, and again only when the server was too busy to start it (429): a second try could start a second request. The server limits how many requests one address can start, and its 429 says when to try again.
+- Neither `repr()`, `str()`, `vars()` nor a pickle shows the poll token of a request or the token of the session.
+- Two `wait()` calls at once make one poll: the second waits for the first. After a failure it tries again itself, as a session's `end()` does. The Node SDK's second call shares the first one's failure.
+- Next time, start from the saved token, as below.
 
-## A credential you already hold
+## A token you already hold
 
-For an agent credential you have already, from a sign-up, `agents.create` or `onecli connect`:
+For a session's token you have already, from a request, `agent_sessions.create` or the dashboard:
 
 ```python
-with OneCLI.agent(credential=saved_credential) as me:
-    agent = me.sandbox()
+with OneCLI.agent_session(token=saved_token) as me:
+    session = me.sandbox()
 
-sandbox = Sandbox.create(env=agent.env, allowed_hosts=agent.allow_hosts)
-sandbox.exec(agent.setup_command)
+sandbox = Sandbox.create(env=session.env, allowed_hosts=session.allow_hosts)
+sandbox.exec(session.setup_command)
 ```
 
-- One call, `GET /v2/agents/me`. Everything the server sent is checked before `sandbox()` answers, so a bad answer fails here and not when the sandbox starts.
-- The answer is a `SandboxAgent`, the same as `wait()` gives. For the certificate files in another folder, pass `sandbox(home="/an/absolute/path")`.
-- An agent that has ended (disconnected, or its lifetime ran out) fails with 401 `unauthenticated`. Make a new one or sign up again.
+- One call, `GET /v2/agent-sessions/me`. Everything the server sent is checked before `sandbox()` answers, so a bad answer fails here and not when the sandbox starts.
+- The answer is a `SandboxSession`: `id`, `name`, `vault_id`, `expires_at`, `gateway`, and `env`, `setup_command`, `allow_hosts`, `base_url(host)`, `token` and `end()`. It is not a context manager, so no block ends it: it is a session you were handed. For the certificate files in another folder, pass `sandbox(home="/an/absolute/path")`.
+- A session that is over fails with 401 `session_over`. Start a new one, or ask for one again. A paused one fails with 401 `session_paused`: do not start a new one, the same token works again when the person who started it can use the vault again.
+
+## The session's own part
+
+Inside a sandbox that has `ONECLI_AGENT_TOKEN` and `ONECLI_API_HOST` (`session.env` holds both, and the `onecli connect` command writes them):
+
+```python
+from onecli import OneCLI
+
+with OneCLI.agent_session() as me:
+    me_now = me.status()  # onecli status: me_now.vault, me_now.gateway, me_now.expires_at
+    for service in me.iterate_services():  # onecli services
+        print(service.name, service.hosts, service.allows, service.state)
+    verdict = me.check("POST", "https://api.stripe.com/v1/charges")  # onecli check
+    # verdict.decision: allowed | blocked | needs_approval | no_service | destination_refused | unknown
+
+    asked = me.request(service="github", reason="to open the pull request")  # onecli request
+    print(f"Please open {asked.url}")  # a link for the agent's person
+    answer = me.wait_for_request(asked.id)  # until a person answers, 15 minutes at most
+    if answer.status == "allowed":
+        ...  # The next call through the gateway uses the service.
+
+    settings = me.sandbox()  # env, setup_command and allow_hosts, for a sandbox you start
+    me.end()  # onecli disconnect
+```
+
+| Call | What it does |
+| --- | --- |
+| `status()` | The session: its name, its vault, when it ends, where its gateway is. |
+| `services(limit=, cursor=)`, `iterate_services()` | The services the session was given, with what each allows. Never a value. |
+| `check(method, url)` | What the gateway would decide for one call, with nothing sent. `no_service` with `code="not_in_session"` means the vault has a service for the host that the session was not given: `service.id` names it, and `request(service=service.id)` asks for it. With `code="permission_not_set"` or `"permission_never"` the session has the service and the vault withholds its credential: the call would go out with none, there is nothing to ask for, and only a person can change the permission. |
+| `request(service=, reason=)` | Asks a person for one more service: the id of a service of the vault, an app's id like `github`, or a host like `api.example.com`. |
+| `request(more_seconds=, reason=)` | Asks a person for more time, 60 seconds to 90 days. A session with no end date cannot ask (422). |
+| `get_request(id)` | One of the session's own requests, as it stands now. |
+| `wait_for_request(id, timeout_seconds=)` | Reads the request every 3 seconds until a person answers. It answers the request as `allowed`, `denied` or `expired`, and never raises for an answer you did not hope for: read `status`. After `timeout_seconds` (default 900) it answers the request still `pending`. With `AsyncOneCLI`, cancel the task to stop it. |
+| `sandbox(home=)` | See [A token you already hold](#a-token-you-already-hold). |
+| `end()` | Ends the session. Its token stops working at once for new requests. A connection already open stops on its next request. Everything else the session has open is closed: a response still streaming, a WebSocket, a tunnel, a database connection. Closing starts within 10 seconds, or within 70 seconds if the gateway could not be told. A response still streaming arrives broken, not whole. One that ends within a second of starting may still arrive whole. A database statement in flight is cancelled. Safe to call twice. |
+
+`AsyncOneCLI.agent_session()` gives the same with `await`. A request waits 24 hours for an answer, then reads `expired`. Asking again for the same thing while it is pending answers the first request. Only a person answers, or a key with `approve` that a person made for that: nothing here lets an agent allow its own request.
+
+## Access requests
+
+What live sessions asked for, on the owner part. **Every call here asks a key for `approve`**, the list and the read too. A key with `use` or `manage` gets 403: the key a computer holds for an agent can neither see nor answer what waits on a person.
+
+```python
+with OneCLI(key=os.environ["ONECLI_APPROVE_KEY"]) as approver:
+    for request in approver.access_requests.iterate(vault=vault.id, status="pending"):
+        print(request.id, request.session_name, request.kind, request.wanted, request.more_seconds)
+    approver.access_requests.allow(request_id)  # adds the service to the session, or moves its end
+    approver.access_requests.deny(other_request_id)
+```
+
+- With no `status` the list gives every state: the answered and the expired ones too. `session=` gives what one session asked for.
+- `reason` and `wanted` are words an agent wrote. Show them as plain text, never as a link or as markup.
+- A request for something the vault lacks has `service` set to `None` and `wanted` (an app's id or a host). Add the service to the vault, then `allow(id, service_id=...)`.
+- Allowing more time moves the session's end forward by `more_seconds`, never past 90 days from now.
+- A request that was answered or has expired is refused (409), and so is one whose session is over.
+
+## What the gateway says
+
+Calls from a sandbox reach their API through the gateway, so the gateway's own refusals arrive on ordinary responses. `parse_gateway_error(body)` reads them. A `GatewayError` is a `TypedDict`, so its fields keep the gateway's own names:
+
+```python
+import httpx2
+
+from onecli.gateway import SERVICE_ID_HEADER, parse_gateway_error
+
+response = httpx2.get("https://api.github.com/user")
+if not response.is_success:
+    refused = parse_gateway_error(response.json())
+    if refused is None:
+        pass  # not the gateway's: the API's own error
+    elif refused["error"] == "not_in_session":
+        # The vault has a service for this host, and the session was not given it.
+        me.request(service=refused["service_id"])
+    elif refused["error"] == "no_service":
+        # The vault has nothing for this host. refused["request_command"] is the line to run.
+        me.request(service=refused.get("provider") or refused["hostname"])
+    elif refused["error"] == "multiple_services":
+        ...  # Send it again with {SERVICE_ID_HEADER: refused["services"][0]["id"]}
+```
+
+| Code | Means |
+| --- | --- |
+| `not_in_session` | The vault has a service for this host, and the session does not include it. Carries `service_id`, `request_command` and `manage_url`. |
+| `permission_not_set` | The session includes a service for this host, but the vault has set no permission for it, so the call went out without its credential. Carries `service_id` and `manage_url`, where a person sets it. |
+| `permission_never` | The session includes a service for this host, but the vault is set to never give it to agents, so the call went out without its credential. Carries `service_id` and `manage_url`. Only a person can change that. When a tool of the service is set above never, that tool still works (a tool at ask waits for your person), and every other call to the service is refused with 403 `blocked_by_policy`. |
+| `no_service` | The vault has nothing for this host. Carries `request_command`, and `connect_url` (a known app) or `secret_url` (any other host). |
+| `multiple_services` | More than one service of the session serves the call. Send it again with the `x-onecli-service-id` header (`SERVICE_ID_HEADER`). |
+| `service_not_found`, `service_host_mismatch`, `service_needs_reconnect` | The named service is not the session's for this host (pick from `services`, and when that list is empty send the call without the header), the call went to another host than the service is bound to, or the app must be signed in again. |
+| `unauthenticated` | No token, or one that does not work: also a new connection of a session that is paused, ended or expired. |
+| `session_over` | 401 on a connection that was open when the session ended or ran out. Nothing was sent, and the gateway closes the connection. Start a new session. |
+| `session_paused` | 401 for a call that waited for approval, or on a connection that was open when the session was paused. Nothing was sent. Do not start a new session: the same token works again when the person who started it can use the vault again. |
+| `approval_no_longer_valid` | 403: a person allowed the call, but while it waited the session lost the service, or the vault's permissions changed to refuse it. Nothing was sent. Do not send it again on your own: run `onecli check` to see what the call would do now, and tell your person. Carries `approval_id`. |
+| `credits_exhausted` | 429: the organization has used its credits for this period. Nothing was sent. `refills_on` is the day they refill. Tell your person: they can upgrade at `upgrade_url`. |
+| `app_unavailable` | 403: the organization does not allow this app. Only an admin can change that. |
+| `resource_access_denied` | 403: the call is outside what the session may reach on this service. `allowed` lists what it may reach, when the gateway says. |
+
+When an agent session ends, runs out or is paused, the gateway closes everything it has open: a response still streaming, a WebSocket, a tunnel, a database connection. For a session that is ended or paused, closing starts within 10 seconds, or within 70 seconds if the gateway could not be told. A session that runs out is closed at its end date, or up to a second later for a response that had just started. A WebSocket is closed with code 1008, with `session_over` or `session_paused` as the reason. A response still streaming arrives broken, not whole. One that ends within a second of starting may still arrive whole. `httpx2` raises `RemoteProtocolError`, and `http.client` raises `IncompleteRead` from `read()` and `read1()`. Reading lines with `for line in response` from `urllib` does not raise: the loop ends early, so check for your stream's own end marker. A database statement in flight is cancelled.
+
+The answer header `x-onecli-services` (`SERVICES_HEADER`) lists the services that could serve a call. The other codes (`blocked_by_policy`, `rate_limited`, `manual_approval_denied`, ...) are typed too: see `GatewayError`.
 
 ## Owner calls
 
@@ -232,29 +369,35 @@ Ids, and the one value a call is about (a key's new value, a version), come firs
 | `vaults.list(q=, limit=, cursor=)`, `vaults.iterate(q=)` | `GET /v2/vaults` |
 | `vaults.get(id)`, `vaults.create(name=)`, `vaults.rename(id, name=)`, `vaults.delete(id)` | `/v2/vaults/:id` |
 | `vaults.get_by_name(name)` (the one vault with exactly this name) | `GET /v2/vaults?q=` |
-| `vaults.connect_token.get(id)`, `.create(id)`, `.disable(id)` | `/v2/vaults/:id/connect-token` |
-| `vaults.connect_tokens.list(id, limit=, cursor=)`, `.iterate(id)` (one-use tokens, never a token itself) | `GET /v2/vaults/:id/connect-tokens` |
-| `vaults.connect_tokens.create(id, name=, provider=, expires_in_minutes=)` (connects one agent, shown once) | `POST /v2/vaults/:id/connect-tokens` |
-| `vaults.connect_tokens.revoke(id, token_id)` | `DELETE /v2/vaults/:id/connect-tokens/:tokenId` |
-| `items.list(vault_id, deleted=)`, `items.iterate(vault_id)` | `GET /v2/vaults/:id/items` |
-| `items.create(vault_id, kind=, ...)` (an API key or an LLM key) | `POST /v2/vaults/:id/items` |
-| `items.get(id)`, `items.update(id, ..., if_match=)`, `items.delete(id, destroy=)`, `items.restore(id)` | `/v2/items/:id` |
-| `items.set_value(id, value, if_match=)` | `PUT /v2/items/:id/value` |
-| `items.versions(id)`, `items.restore_version(id, version)` | `/v2/items/:id/versions` |
-| `items.get_permissions(id)`, `items.set_permissions(id, item=, tools=)` | `/v2/items/:id/permissions` |
-| `agents.list(vault=, q=)`, `agents.iterate()` | `GET /v2/agents` |
-| `agents.create(vault_id= or vault_name=, name=, runtime=, host=, provider=, kind=, ttl_seconds= or expires_at= or no_expiry=, home=)` | `POST /v2/agents` |
-| `agents.get(id)`, `agents.rename(id, name=)`, `agents.disconnect(id)` | `/v2/agents/:id` |
-| `agents.create(..., held_credential=, replace=)` | `POST /v2/agents` with `OneCLI-Agent-Credential` |
-| `OneCLI.connect(connect_token, name=, runtime=, expires_at=, held_credential=, replace=)` | `POST /v2/agents` with a vault's connect token |
-| `approvals.list(vault=)`, `approvals.decide(id, vault=, decision=)` (a key needs the `approve` permission) | `/v2/approvals` |
+| `vaults.sources(id, limit=, cursor=)`, `vaults.iterate_sources(id)` (paired password managers) | `GET /v2/vaults/:id/sources` |
+| `services.list(vault_id, deleted=)`, `services.iterate(vault_id)` | `GET /v2/vaults/:id/services` |
+| `services.create(vault_id, kind=, ...)` (an API key or an LLM key) | `POST /v2/vaults/:id/services` |
+| `services.get(id)`, `services.update(id, ..., if_match=)`, `services.delete(id, destroy=)`, `services.restore(id)` | `/v2/services/:id` |
+| `services.set_value(id, value, if_match=)` | `PUT /v2/services/:id/value` |
+| `services.versions(id)`, `services.restore_version(id, version)` | `/v2/services/:id/versions` |
+| `services.get_permissions(id)`, `services.set_permissions(id, service=, tools=)` | `/v2/services/:id/permissions` |
+| `agent_sessions.list(vault=, q=, service=, status=)`, `agent_sessions.iterate()` (`q`: the name contains it, `service`: only sessions that were given this service or source, `status`: `live` for the sessions that are not over, live or paused, or `ended`) | `GET /v2/agent-sessions` |
+| `agent_sessions.create(vault_id= or vault_name=, services=, source_ids=, name=, runtime=, provider=, kind=, ttl_seconds= or expires_at= or no_expiry=, home=)` | `POST /v2/agent-sessions` |
+| `agent_sessions.get(id)`, `agent_sessions.rename(id, name=)`, `agent_sessions.extend(id, ttl_seconds= or expires_at= or no_expiry=)`, `agent_sessions.end(id)` | `/v2/agent-sessions/:id` |
+| `agent_sessions.add_service(id, service_id)`, `agent_sessions.remove_service(id, service_id)` (a service's id or a source's) | `PUT`, `DELETE /v2/agent-sessions/:id/services/:serviceId` |
+| `access_requests.list(vault=, session=, status=)`, `.iterate()`, `.get(id)`, `.allow(id, service_id=)`, `.deny(id)` (a key needs `approve`) | `/v2/access-requests` |
+| `approvals.list(vault=)`, `approvals.decide(id, vault=, decision=)` (a key needs `approve`) | `/v2/approvals` |
 | `keys.list()`, `keys.iterate()`, `keys.get(id)`, `keys.revoke(id)` (a key cannot make a key) | `/v2/keys` |
 | `org_rules.list()`, `.get(id)`, `.create(name=, action=, ...)`, `.update(id, ...)`, `.delete(id)` | `/v2/org/rules` |
-| `activity.list(vault=, agent=, result=, from_=, to=)`, `activity.iterate()` | `GET /v2/activity` |
-| `activity.usage(days=, vault=, agent=)` | `GET /v2/usage` |
-| `health()` | `GET /v2/health` |
+| `activity.list(vault=, session=, result=, from_=, to=)`, `activity.iterate()` | `GET /v2/activity` |
+| `activity.usage(days=, vault=, session=)` (`days`: 4, 14 or 30) | `GET /v2/usage` |
+| `health()` | `GET /v2/health`. Needs no key. |
+| `skill()` | `GET /v2/skill`: the OneCLI skill for agents as markdown. What OneCLI is, how to call an API through the gateway, and what to do when a call is held. Needs no key. |
 
 `list` gives one page (`page.data`, `page.next_cursor`). `iterate` walks every page: a `for` loop, or `async for` with `AsyncOneCLI`. In `org_rules.update`, `None` clears `conditions`, `description`, `rate_limit` and `rate_limit_window`. Leave one out to keep it.
+
+What a key may do:
+
+| Permission | Reaches |
+| --- | --- |
+| `use` | Read vaults, a vault's services and sources. Start sessions, which never end after the key does. Change or end the sessions that key started. |
+| `manage` | All of `use`, and everything else on the vaults its person can use, short of answering requests. |
+| `approve` | Held calls (`approvals`) and access requests (`access_requests`). No other permission includes it. |
 
 ## Retries, timeouts and request ids
 
@@ -263,8 +406,10 @@ A call that failed is tried again only when that cannot do its work twice.
 | Call | Tried again on |
 | --- | --- |
 | Reads, `PUT` and `DELETE` | no answer (network, timeout), 429, 502, 503, 504 |
-| Creates that take an `Idempotency-Key`: `vaults.create`, `items.create`, `items.restore`, `items.restore_version`, `org_rules.create` | The same. The SDK sends the key itself, one key for every try of a call. |
-| Every other call: `agents.create`, a new connect token, a rename or another `PATCH`, the agent part's `check` | 429 only. After a lost answer the call may have run, and a second run could make a second agent. |
+| Creates that take an `Idempotency-Key`: `vaults.create`, `services.create`, `services.restore`, `services.restore_version`, `org_rules.create` | The same. The SDK sends the key itself, one key for every try of a call. |
+| Every other call: `agent_sessions.create`, `request_session` and its poll, the session's `request` and `check`, a rename or another `PATCH` | 429 only, where the limiter answered before the call ran. These send no `Idempotency-Key`: the server refuses one. After a lost answer the call may have run, and a second run could start a second session. |
+
+**Do not write a retry of your own around `agent_sessions.create`.** It shows a token once, so the server cannot give the first answer again. When it fails with no answer (a timeout, a dropped connection), a session may have started whose token nobody holds. List the live sessions (`agent_sessions.list(vault=..., q=name, status="live")`), end the stray one by its name with `agent_sessions.end(id)`, and only then start again. Give each session a `name` you can find it by.
 
 ```python
 from onecli import OneCLI, ResponseInfo
@@ -279,51 +424,33 @@ with OneCLI(max_retries=3, on_response=log) as onecli:
 ```
 
 - `max_retries` (default 2, at most 10) is how many more tries a call gets. `0` turns retries off.
-- `timeout` (default 10) is the seconds one try may take. A whole call never takes longer than `timeout` times `max_retries + 1`, the waits between tries included.
+- `timeout` (default 10) is the seconds one try may take. A whole call never takes longer than `timeout` times `max_retries + 1`, the waits between tries included. That bound is exact for `AsyncOneCLI`. `OneCLI` has no timer to stop a try: `timeout` bounds each step of it (connecting, sending, each read), and the whole body's read, so a slow connect followed by a slow answer can take one try to about twice `timeout`.
 - The wait before the next try is random: up to half a second, then up to 1, 2, 4 and at most 8 seconds. When the server sends `Retry-After`, the SDK waits that long if it fits in the call's time. If it does not fit, the call fails at once and the error carries `retry_after`.
-- Every method of both parts takes `timeout=` and `max_retries=` (`OneCLI.connect` takes them as settings, as a client does).
+- Every method of both parts takes `timeout=` and `max_retries=` (`OneCLI.request_session` takes them as settings, as a client does, and the two waits take neither: `wait_for_request` takes `timeout_seconds=`, how long it waits in all).
 - To stop an `AsyncOneCLI` call at once, cancel it the usual way: cancel its task, or run it in `asyncio.timeout()` or an anyio cancel scope. It stops during a wait too, and nothing is left open. This is the Node SDK's `signal`.
 - `idempotency_key=` on a create makes two calls count as one: `vaults.create(name=..., idempotency_key=...)` with the same key gives the first answer again for 24 hours. A key is 1 to 255 letters, digits or signs, with no space.
-- `on_response` is called after every answer with a `ResponseInfo`: `method`, `path`, `status`, `request_id`, `attempt` and `duration_ms`, never a header or a body. Use it to log request ids. Errors carry `request_id` too. What it raises is ignored.
-- A write that is tried again after a lost answer can fail when its first try did the work: a `DELETE` with 404, a write with `if_match` with a version conflict.
-- `http_client=` takes an `httpx2.Client` (an `httpx2.AsyncClient` for `AsyncOneCLI`) of your own, for a proxy or certificates. It stays yours to close.
-
-## Agent part
-
-Inside a sandbox that has `ONECLI_AGENT_CREDENTIAL` and `ONECLI_API_HOST` (`agent.env` holds both, and the `onecli connect` command writes them):
-
-```python
-from onecli import OneCLI
-
-with OneCLI.agent() as me:
-    me_now = me.status()  # onecli status: me_now.vault, me_now.gateway
-    for item in me.iterate_items():  # onecli items
-        print(item.name, item.hosts, item.allows, item.state)
-    verdict = me.check("POST", "https://api.stripe.com/v1/charges")  # onecli check
-    # verdict.decision: allowed | blocked | needs_approval | no_item | destination_refused | unknown
-
-    ask = me.request("github")  # onecli request
-    print(ask.message, ask.url)  # a link for the agent's person: GitHub's connect step in the vault
-
-    settings = me.sandbox()  # env, setup_command and allow_hosts, for a sandbox you start
-```
-
-The agent part has these five calls and nothing else. It sees the items of its own vault, never a value. `AsyncOneCLI.agent()` gives the same with `await`. `sandbox()` is described in [A credential you already hold](#a-credential-you-already-hold).
+- `on_response` is called after every try with a `ResponseInfo`: `method`, `path`, `status`, `request_id`, `attempt` and `duration_ms`, never a header or a body. `status` is `None` for a try that got no answer, so a retry is never silent. Use it to log request ids. Errors carry `request_id` too. What it raises is ignored.
+- A write that is tried again after a lost answer can fail when its first try did the work: a write with `if_match` with a version conflict. Ending a session twice is fine: `end()` counts a session that is already over as done.
+- `http_client=` takes an `httpx2.Client` (an `httpx2.AsyncClient` for `AsyncOneCLI`) of your own, for a proxy or certificates. It stays yours to close. The SDK changes nothing on it: in a shell that `onecli connect` set up, give it a client that does not take the gateway as its proxy.
 
 ## Environment variables
 
 | Variable | Used by |
 | --- | --- |
 | `ONECLI_API_KEY` | owner part, when `key` is not given |
-| `ONECLI_AGENT_CREDENTIAL` | agent part, when `credential` is not given |
+| `ONECLI_AGENT_TOKEN` | the session's own part, when `token` is not given |
 | `ONECLI_URL` | both (default `https://api.onecli.sh`) |
-| `ONECLI_API_HOST` | agent part, `OneCLI.connect` and `OneCLI.sign_up`, when `url` and `ONECLI_URL` are not given |
+| `ONECLI_API_HOST` | the session's own part and `OneCLI.request_session`, when `url` and `ONECLI_URL` are not given |
+
+The `onecli` CLI reads `ONECLI_API_HOST` and never `ONECLI_URL`. The owner part reads `ONECLI_URL` and never `ONECLI_API_HOST`. So a shell that sets only one of them can send the SDK and the CLI to different servers. For a server of your own, set both to the same address.
 
 A setting given as an argument wins, an empty string too, as in the Node SDK. An empty environment variable counts as not set.
 
+`session.env` gives a sandbox `ONECLI_AGENT_TOKEN`, `ONECLI_AGENT_SESSION_ID`, `ONECLI_VAULT_ID`, `ONECLI_API_HOST` and `ONECLI_HOME`, with the proxy and certificate variables.
+
 ## Errors
 
-A failed call raises `OneCLIApiError` (a `OneCLIRequestError`) with `status_code`, `code` (for example `not_found`), `reason`, `details`, `request_id`, `retry_after` and `url`. A network failure or a wrong key raises `OneCLIError`. Both of the others are `OneCLIError` too, so one `except OneCLIError` catches everything the SDK raises. Messages never contain a key, a credential or a proxy address with a credential in it, and an error from a network failure does not chain the underlying error, which could show one.
+Every error the package raises is a `OneCLIError`, so one `except OneCLIError` catches them all. A call the server answered with a failure raises `OneCLIApiError`, with `status_code`, `code` (for example `not_found`), `reason`, `details`, `request_id` and `retry_after`. A 2xx answer that cannot be read raises its parent `OneCLIRequestError`, with `url` and `status_code`. A network failure, a wrong or missing key and a refused argument raise a plain `OneCLIError` before or without an answer. Messages never contain a key, a session's token or a proxy address with a token in it, and an error from a network failure does not chain the underlying error, which could show one.
 
 ```python
 from onecli import OneCLIApiError
@@ -335,13 +462,7 @@ except OneCLIApiError as error:
         raise
 ```
 
-The gateway's own error bodies, on the agent's proxied calls, are typed in `onecli.gateway`: `parse_gateway_error(body)` narrows one, and `error["error"]` tells them apart.
-
-Every call sends `OneCLI-Client: python-sdk/<version>`.
-
-## Not in the Python SDK
-
-What the Node SDK keeps only for its 3.x users: the `apiKey` option, the `VaultDetail` type and the deprecated `/v1` call `v1.getGatewaySkill` (so no `ONECLI_PROJECT_ID`). This SDK has no earlier users.
+Every call sends `OneCLI-Client: python-sdk/<version>`: the header's name is exported as `CLIENT_HEADER` and the version as `SDK_VERSION`. `TOKEN_PREFIXES` holds how each kind of token starts (`oc_key_`, `oc_agent_`, ...), for telling a key from a session's token in your own code.
 
 ## Development
 
@@ -355,11 +476,17 @@ uv run python scripts/gen_types.py          # Write src/onecli/types/_openapi.py
 uv build && bash scripts/check-package.sh   # Build, install the wheel in an empty virtualenv, load and type-check it
 bash scripts/sync-spec.sh                   # Copy openapi/v2.json from ../onecli-cloud (origin/main) and regenerate
 CHECK=1 bash scripts/sync-spec.sh           # Exit 1 when the copy is out of date
-bash scripts/sync-fixtures.sh [CHECK]       # Copy (or check) node-sdk's agent-env cases from ../node-sdk
-ONECLI_LIVE_URL=... ONECLI_LIVE_KEY=... uv run pytest tests/live --no-cov  # Live test, deletes what it makes
+bash scripts/sync-fixtures.sh [CHECK]       # Copy (or check) node-sdk's session-env cases from ../node-sdk
+ONECLI_LIVE_URL=... ONECLI_LIVE_KEY=... uv run pytest tests/live --no-cov  # Live test, ends and deletes what it makes. ONECLI_LIVE_KEY is a key with manage only. Optional: ONECLI_LIVE_KEY_APPROVE (a key with approve) and ONECLI_LIVE_KEY_OTHER (another organization's key)
 ```
 
 The async code in `src/onecli/_async` is written by hand. The sync code is made from it, so the two cannot drift: edit `_async`, then run `gen_sync.py`. `openapi/v2.json` is the server's API description, and the public types are made from it, so a change there shows up as a type error.
+
+What CI checks, and what it cannot:
+
+- CI makes `src/onecli/_sync` and `src/onecli/types/_openapi.py` again from their sources and fails when that changes a file. After a change to the spec, run `gen_types.py` and commit both files.
+- CI cannot check that `openapi/v2.json` is the server's newest: the server's repository is not there. Run `CHECK=1 bash scripts/sync-spec.sh <cloud dir> <ref>` yourself when the API changes.
+- CI skips the test in `tests/test_gateway.py` that compares the gateway's error codes in `GatewayError` with the gateway's own source. Run it yourself when the gateway changes: `ONECLI_GATEWAY_SRC=<onecli>/apps/gateway/crates/proxy/src uv run pytest`.
 
 ## License
 

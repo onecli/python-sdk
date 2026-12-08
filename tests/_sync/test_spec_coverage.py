@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Literal, cast
 import pytest
 from pydantic import BaseModel
 
-from onecli import OneCLI, OneCLIAgent
+from onecli import OneCLI, OneCLIAgentSession
 from onecli.types import NetworkTarget
 from tests._sync.recording import fake_clock, record
 from tests.stubs import RecordedCall, json_answer
@@ -33,32 +33,30 @@ URL = "https://api.test"
 SPEC = Path(__file__).resolve().parents[2] / "openapi" / "v2.json"
 # Made from parts, so no key-shaped text is in this file.
 KEY = "_".join(["oc", "key", "speccoverage0123456789"])
-CRED = "_".join(["oc", "agent", "speccoverage0123456789"])
-CONNECT = "_".join(["oc", "connect", "speccoverage0123456789"])
-
-# One body that every SDK method can read: a page, an agent with its own vault and
-# gateway, the app's address.
+TOKEN = "_".join(["oc", "agent", "speccoverage0123456789"])
+# One body that every SDK method can read: a page, a session with its own vault and
+# gateway, an access request that a person answered.
 BODY: dict[str, object] = {
     "data": [],
     "nextCursor": None,
     "truncated": False,
-    "id": "a1",
+    "id": "s1",
     "name": "box",
+    "status": "allowed",
     "vault": {"id": "v1", "name": "Prod"},
     "gateway": {"address": "gateway.test:443", "scheme": "https"},
-    "origins": {"external": "https://app.test"},
 }
 
-# A started sign-up, and the agent its poll collects.
+# A started agent session request, and the session its poll collects.
 STARTED: dict[str, object] = {
-    "id": "s1",
+    "id": "q1",
     "userCode": "BCDF-GHJK",
     "verificationUrl": "https://app.test/connect",
     "pollToken": "_".join(["oc", "poll", "speccoverage0123456789"]),
     "expiresAt": "2099-01-01T00:00:00.000Z",
     "interval": 5,
 }
-COLLECTED: dict[str, object] = {**BODY, "vaultId": "v1", "credential": CRED}
+COLLECTED: dict[str, object] = {**BODY, "vaultId": "v1", "token": TOKEN}
 
 # The answer to a search for the vault named Prod, which vaults.get_by_name needs.
 FOUND: dict[str, object] = {"data": [{"id": "v1", "name": "Prod"}], "nextCursor": None}
@@ -75,6 +73,7 @@ def drain(rows: Iterator[object]) -> None:
 # Every public method of the owner part, by its name on the client.
 OWNER_CALLS: dict[str, Callable[[OneCLI], object]] = {
     "health": lambda oc: oc.health(),
+    "skill": lambda oc: oc.skill(),
     "vaults.list": lambda oc: oc.vaults.list(q="pr", limit=5, cursor="c1"),
     "vaults.iterate": lambda oc: drain(oc.vaults.iterate()),
     "vaults.get": lambda oc: oc.vaults.get("v1"),
@@ -82,35 +81,42 @@ OWNER_CALLS: dict[str, Callable[[OneCLI], object]] = {
     "vaults.create": lambda oc: oc.vaults.create(name="Prod"),
     "vaults.rename": lambda oc: oc.vaults.rename("v1", name="Prod2"),
     "vaults.delete": lambda oc: oc.vaults.delete("v1"),
-    "vaults.connect_token.get": lambda oc: oc.vaults.connect_token.get("v1"),
-    "vaults.connect_token.create": lambda oc: oc.vaults.connect_token.create("v1"),
-    "vaults.connect_token.disable": lambda oc: oc.vaults.connect_token.disable("v1"),
-    "vaults.connect_tokens.list": lambda oc: oc.vaults.connect_tokens.list(
-        "v1", limit=5, cursor="c1"
-    ),
-    "vaults.connect_tokens.iterate": lambda oc: drain(oc.vaults.connect_tokens.iterate("v1")),
-    "vaults.connect_tokens.create": lambda oc: oc.vaults.connect_tokens.create("v1", name="box"),
-    "vaults.connect_tokens.revoke": lambda oc: oc.vaults.connect_tokens.revoke("v1", "t1"),
-    "items.list": lambda oc: oc.items.list("v1", deleted=True, limit=5, cursor="c1"),
-    "items.iterate": lambda oc: drain(oc.items.iterate("v1")),
-    "items.create": lambda oc: oc.items.create(
+    "vaults.sources": lambda oc: oc.vaults.sources("v1", limit=5, cursor="c1"),
+    "vaults.iterate_sources": lambda oc: drain(oc.vaults.iterate_sources("v1")),
+    "services.list": lambda oc: oc.services.list("v1", deleted=True, limit=5, cursor="c1"),
+    "services.iterate": lambda oc: drain(oc.services.iterate("v1")),
+    "services.create": lambda oc: oc.services.create(
         "v1", kind="api_key", name="k", value="made-up-value", host_pattern="api.example.com"
     ),
-    "items.get": lambda oc: oc.items.get("i1"),
-    "items.update": lambda oc: oc.items.update("i1", name="n", if_match=3),
-    "items.set_value": lambda oc: oc.items.set_value("i1", "another-made-up-value", if_match=4),
-    "items.delete": lambda oc: oc.items.delete("i1", destroy=True),
-    "items.restore": lambda oc: oc.items.restore("i1"),
-    "items.versions": lambda oc: oc.items.versions("i1"),
-    "items.restore_version": lambda oc: oc.items.restore_version("i1", 2),
-    "items.get_permissions": lambda oc: oc.items.get_permissions("i1"),
-    "items.set_permissions": lambda oc: oc.items.set_permissions("i1", item="ask"),
-    "agents.list": lambda oc: oc.agents.list(vault="v1", q="bot", limit=5, cursor="c1"),
-    "agents.iterate": lambda oc: drain(oc.agents.iterate()),
-    "agents.get": lambda oc: oc.agents.get("a1"),
-    "agents.create": lambda oc: oc.agents.create(vault_id="v1"),
-    "agents.rename": lambda oc: oc.agents.rename("a1", name="x"),
-    "agents.disconnect": lambda oc: oc.agents.disconnect("a1"),
+    "services.get": lambda oc: oc.services.get("i1"),
+    "services.update": lambda oc: oc.services.update("i1", name="n", if_match=3),
+    "services.set_value": lambda oc: oc.services.set_value(
+        "i1", "another-made-up-value", if_match=4
+    ),
+    "services.delete": lambda oc: oc.services.delete("i1", destroy=True),
+    "services.restore": lambda oc: oc.services.restore("i1"),
+    "services.versions": lambda oc: oc.services.versions("i1"),
+    "services.restore_version": lambda oc: oc.services.restore_version("i1", 2),
+    "services.get_permissions": lambda oc: oc.services.get_permissions("i1"),
+    "services.set_permissions": lambda oc: oc.services.set_permissions("i1", service="ask"),
+    "agent_sessions.list": lambda oc: oc.agent_sessions.list(
+        vault="v1", q="ci", service="svc_1", status="live", limit=5, cursor="c1"
+    ),
+    "agent_sessions.iterate": lambda oc: drain(oc.agent_sessions.iterate()),
+    "agent_sessions.get": lambda oc: oc.agent_sessions.get("s1"),
+    "agent_sessions.create": lambda oc: oc.agent_sessions.create(vault_id="v1", services="all"),
+    "agent_sessions.rename": lambda oc: oc.agent_sessions.rename("s1", name="x"),
+    "agent_sessions.extend": lambda oc: oc.agent_sessions.extend("s1", ttl_seconds=600),
+    "agent_sessions.add_service": lambda oc: oc.agent_sessions.add_service("s1", "i1"),
+    "agent_sessions.remove_service": lambda oc: oc.agent_sessions.remove_service("s1", "i1"),
+    "agent_sessions.end": lambda oc: oc.agent_sessions.end("s1"),
+    "access_requests.list": lambda oc: oc.access_requests.list(
+        vault="v1", session="s1", status="pending", limit=5, cursor="c1"
+    ),
+    "access_requests.iterate": lambda oc: drain(oc.access_requests.iterate()),
+    "access_requests.get": lambda oc: oc.access_requests.get("r1"),
+    "access_requests.allow": lambda oc: oc.access_requests.allow("r1", service_id="i1"),
+    "access_requests.deny": lambda oc: oc.access_requests.deny("r1"),
     "approvals.list": lambda oc: oc.approvals.list(vault="v1"),
     "approvals.decide": lambda oc: oc.approvals.decide("p1", vault="v1", decision="approve"),
     "keys.list": lambda oc: oc.keys.list(limit=5, cursor="c1"),
@@ -127,43 +133,47 @@ OWNER_CALLS: dict[str, Callable[[OneCLI], object]] = {
     "org_rules.update": lambda oc: oc.org_rules.update("r1", enabled=False),
     "org_rules.delete": lambda oc: oc.org_rules.delete("r1"),
     "activity.list": lambda oc: oc.activity.list(
-        vault="v1", agent="a1", result="blocked", from_=START, to=END, limit=5, cursor="c1"
+        vault="v1", session="s1", result="blocked", from_=START, to=END, limit=5, cursor="c1"
     ),
     "activity.iterate": lambda oc: drain(oc.activity.iterate()),
-    "activity.usage": lambda oc: oc.activity.usage(days=4, vault="v1", agent="a1"),
+    "activity.usage": lambda oc: oc.activity.usage(days=4, vault="v1", session="s1"),
 }
 
-# Every public method of the agent part.
-AGENT_CALLS: dict[str, Callable[[OneCLIAgent], object]] = {
+# Every public method of a session's own part.
+SESSION_CALLS: dict[str, Callable[[OneCLIAgentSession], object]] = {
     "status": lambda me: me.status(),
     "sandbox": lambda me: me.sandbox(home="/tmp/box"),
-    "items": lambda me: me.items(limit=5, cursor="c1"),
-    "iterate_items": lambda me: drain(me.iterate_items()),
+    "services": lambda me: me.services(limit=5, cursor="c1"),
+    "iterate_services": lambda me: drain(me.iterate_services()),
     "check": lambda me: me.check("GET", "https://api.example.com/x"),
-    "request": lambda me: me.request("github"),
+    "request": lambda me: me.request(service="github"),
+    "get_request": lambda me: me.get_request("r1"),
+    "wait_for_request": lambda me: me.wait_for_request("r1"),
+    "end": lambda me: me.end(),
 }
 
-# Not walked, as node-sdk's toJSON and v1 are not: close makes no call, agent
-# makes the agent part (walked by itself), and connect and sign_up are the static
-# calls, made by themselves below.
-NOT_WALKED = frozenset({"close", "agent", "connect", "sign_up"})
+# Not walked, as node-sdk's toJSON and v1 are not: close makes no call,
+# agent_session makes the session's own part (walked by itself), and
+# request_session is the static call, made by itself below.
+NOT_WALKED = frozenset({"close", "agent_session", "request_session"})
 
 # The operations of the spec that the SDK does not call, each with the reason.
 # The reasons come from what the spec says about the operation.
 NOT_COVERED: dict[str, str] = {
-    "POST /v2/agent-signups/verify": (
-        "agent sign-up: a signed-in person looks the code up in the dashboard."
+    "POST /v2/agent-session-requests/verify": (
+        "agent session request: a signed-in person looks the code up in the dashboard."
     ),
-    "POST /v2/agent-signups/{id}/approve": (
-        "agent sign-up: a signed-in person approves it in the dashboard."
+    "POST /v2/agent-session-requests/{id}/approve": (
+        "agent session request: a signed-in person approves it in the dashboard."
     ),
-    "POST /v2/agent-signups/{id}/deny": (
-        "agent sign-up: a signed-in person denies it in the dashboard."
+    "POST /v2/agent-session-requests/{id}/deny": (
+        "agent session request: a signed-in person denies it in the dashboard."
     ),
     "GET /v2/apps": "no SDK call yet: the list of apps that can be connected.",
     "GET /v2/audit": "signed-in session only: the audit log.",
     "GET /v2/counts": "no SDK call yet: totals for the dashboard's overview.",
     "POST /v2/keys": "signed-in session only: a key can never make a key.",
+    "DELETE /v2/me/key": "the CLI's own: `onecli login` revokes the login key it replaces.",
     "GET /v2/me": "no SDK call yet: who the caller is and their organizations.",
     "PATCH /v2/me": "signed-in session only: a person changes their own name.",
     "PATCH /v2/org": "the owner, signed in: renames the organization.",
@@ -190,8 +200,6 @@ NOT_COVERED: dict[str, str] = {
     "POST /v2/session/confirmation": (
         "signed-in session only: checks the person's password again."
     ),
-    "GET /v2/skill": "no SDK call yet: a markdown page for agents, not JSON.",
-    "GET /v2/vaults/{id}/sources": ("no SDK call yet: the password managers paired with a vault."),
 }
 
 IdempotencyKey = Literal["takes", "refuses", "none", "unknown"]
@@ -205,6 +213,8 @@ class Operation(BaseModel, frozen=True):
     template: str
     query: tuple[str, ...]
     """The names of the query parameters the operation takes."""
+    body: tuple[str, ...] | None
+    """The names of the fields the operation's JSON body takes. None: it takes no body."""
     idempotency_key: IdempotencyKey
     """What the operation says about an Idempotency-Key header: it takes one,
     it refuses one, it has no such header, or it says something this test does
@@ -249,11 +259,36 @@ def _idempotency_key_of(operation: dict[str, object]) -> IdempotencyKey:
         return "none"
     words = header.get("description")
     words = words if isinstance(words, str) else ""
-    if words.startswith("Not accepted on this call."):
+    # A refusal gives its reason between these two ends.
+    if words.startswith("Not accepted on this call: ") and words.endswith(
+        " Sending it is 400 bad_request."
+    ):
         return "refuses"
     if words.startswith("Optional."):
         return "takes"
     return "unknown"
+
+
+def _field_names(spec: dict[str, object], schema: object, into: set[str]) -> set[str]:
+    """Every field name a schema allows at its top level, through its references and unions."""
+    record = _record(schema)
+    if record is None:
+        return into
+    ref = record.get("$ref")
+    if isinstance(ref, str):
+        schemas = _record((_record(spec.get("components")) or {}).get("schemas")) or {}
+        return _field_names(spec, schemas.get(ref.removeprefix("#/components/schemas/")), into)
+    into.update(_record(record.get("properties")) or {})
+    for key in ("oneOf", "anyOf", "allOf"):
+        for part in _records(record.get(key)):
+            _field_names(spec, part, into)
+    return into
+
+
+def _body_fields(spec: dict[str, object], operation: dict[str, object]) -> tuple[str, ...] | None:
+    content = _record((_record(operation.get("requestBody")) or {}).get("content")) or {}
+    body = _record(content.get("application/json"))
+    return None if body is None else tuple(sorted(_field_names(spec, body.get("schema"), set())))
 
 
 def read_operations() -> list[Operation]:
@@ -278,6 +313,7 @@ def read_operations() -> list[Operation]:
                     method=upper,
                     template=template,
                     query=_query_names(operation),
+                    body=_body_fields(spec or {}, operation),
                     idempotency_key=_idempotency_key_of(operation),
                 )
             )
@@ -289,7 +325,7 @@ def _is_param(segment: str) -> bool:
 
 
 def fits(template: str, path: str) -> bool:
-    """Whether a sent path fits a template like ``/v2/vaults/{id}/items``."""
+    """Whether a sent path fits a template like ``/v2/vaults/{id}/services``."""
     want = template.split("/")
     got = path.split("/")
     return len(want) == len(got) and all(
@@ -302,14 +338,14 @@ def _fixed_parts(template: str) -> int:
 
 
 def operation_of(operations: list[Operation], call: RecordedCall) -> Operation | None:
-    """The operation a call belongs to. ``/v2/agents/me`` wins over ``/v2/agents/{id}``."""
+    """The operation a call belongs to: ``/v2/agent-sessions/me`` wins over ``.../{id}``."""
     matches = [o for o in operations if o.method == call.method and fits(o.template, call.path)]
     matches.sort(key=lambda o: _fixed_parts(o.template), reverse=True)
     return matches[0] if matches else None
 
 
 def method_names(target: object, prefix: str = "") -> list[str]:
-    """The names of the methods on a client, like ``vaults.connect_tokens.list``."""
+    """The names of the methods on a client, like ``agent_sessions.add_service``."""
     names: list[str] = []
     for key in dir(target):
         if key.startswith("_") or key in NOT_WALKED:
@@ -326,8 +362,8 @@ def owner() -> OneCLI:
     return OneCLI(key=KEY, url=URL)
 
 
-def agent() -> OneCLIAgent:
-    return OneCLI.agent(credential=CRED, url=URL)
+def session() -> OneCLIAgentSession:
+    return OneCLI.agent_session(token=TOKEN, url=URL)
 
 
 OPERATIONS = read_operations()
@@ -337,9 +373,9 @@ SPEC_KEYS = [o.key for o in OPERATIONS]
 def answer(call: RecordedCall) -> httpx2.Response:
     if call.path == "/v2/vaults" and call.query.get("q") == "Prod":
         return json_answer(200, FOUND)
-    if call.path == "/v2/agent-signups":
+    if call.path == "/v2/agent-session-requests":
         return json_answer(201, STARTED)
-    if call.path == "/v2/agent-signups/s1/token":
+    if call.path == "/v2/agent-session-requests/q1/token":
         return json_answer(200, COLLECTED)
     return json_answer(200, BODY)
 
@@ -351,22 +387,23 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[RecordedCall]:
     oc = owner()
     for call in OWNER_CALLS.values():
         call(oc)
-    # The static calls: an agent connects with a vault's connect token, and an
-    # agent with no credential signs up and is approved.
-    OneCLI.connect(CONNECT, name="box", url=URL)
-    signup = OneCLI.sign_up(name="box", runtime="linux", kind="claude", url=URL)
-    signup.wait()
-    me = agent()
-    for call in AGENT_CALLS.values():
+    # The static call: a place with no token asks a person for a session, is
+    # approved, and the session it collected ends itself.
+    request = OneCLI.request_session(name="box", runtime="linux", kind="claude", url=URL)
+    (request.wait()).end()
+    me = session()
+    # The other thing a session can ask for: more time, with a reason.
+    me.request(more_seconds=3600, reason="The work is not done.")
+    for call in SESSION_CALLS.values():
         call(me)
     return recorded
 
 
 def test_calls_every_public_method_of_both_parts(calls: list[RecordedCall]) -> None:
     assert sorted(OWNER_CALLS) == method_names(owner())
-    assert sorted(AGENT_CALLS) == method_names(agent())
+    assert sorted(SESSION_CALLS) == method_names(session())
     # One call or more for each method.
-    assert len(calls) >= len(OWNER_CALLS) + len(AGENT_CALLS) + 3
+    assert len(calls) >= len(OWNER_CALLS) + len(SESSION_CALLS) + 3
 
 
 def test_sends_every_v2_call_to_an_operation_of_the_spec(
@@ -386,6 +423,25 @@ def test_sends_only_query_names_the_operation_takes(calls: list[RecordedCall]) -
         wrong.extend(
             f"{operation.key} ?{name}" for name in call.query if name not in operation.query
         )
+    assert wrong == []
+
+
+def test_sends_only_body_fields_the_operation_takes_and_a_body_only_where_it_takes_one(
+    calls: list[RecordedCall],
+) -> None:
+    wrong: list[str] = []
+    bodies = 0
+    for call in calls:
+        operation = operation_of(OPERATIONS, call)
+        if operation is None or call.body is None:
+            continue
+        bodies += 1
+        sent = _record(call.body)
+        if operation.body is None or sent is None:
+            wrong.append(f"{operation.key} takes no such body")
+            continue
+        wrong.extend(f"{operation.key} body.{name}" for name in sent if name not in operation.body)
+    assert bodies > 10
     assert wrong == []
 
 

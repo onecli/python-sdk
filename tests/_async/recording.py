@@ -59,7 +59,10 @@ class FakeClock:
 
 
 def fake_clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
-    """Make the clocks the SDK reads at call time (a sign-up's) a fake one, and return it."""
+    """Make the clocks the SDK reads at call time a fake one, and return it.
+
+    A session request reads one, and so does a wait for an access request.
+    """
     clock = FakeClock()
     monkeypatch.setattr(onecli._async._io, "REAL_CLOCK", clock)
     return clock
