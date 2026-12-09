@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/onecli/python-sdk/compare/v0.2.0...v0.3.0) (2026-12-09)
+
+
+### Features
+
+* services and agent sessions replace items and agents ([#7](https://github.com/onecli/python-sdk/issues/7)) ([36f2b8a](https://github.com/onecli/python-sdk/commit/36f2b8aa1c3e947e0349de564f0b7cf3b430124b))
+
 ## [0.2.0](https://github.com/onecli/python-sdk/compare/v0.1.0...v0.2.0) (2026-12-07)
 
 
