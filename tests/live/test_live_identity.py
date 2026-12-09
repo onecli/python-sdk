@@ -23,6 +23,7 @@ import httpx2
 import pytest
 
 from onecli import AgentSession, OneCLI, OneCLIError, OneCLIIdentity
+from tests.live.test_live import make_vault_with
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -81,12 +82,8 @@ def test_a_managing_call_answers_403_and_the_owner_part_refuses_the_auth_key_bef
     None
 ):
     # Sent by hand: the SDK's identity part has no managing call.
-    refused = httpx2.post(
-        f"{URL}/v2/vaults",
-        headers={"Authorization": f"Bearer {AUTH_KEY}"},
-        json={"name": "sdk-live-never-made"},
-        timeout=30.0,
-    )
+    with httpx2.Client(timeout=30.0) as raw:
+        refused = make_vault_with(raw, AUTH_KEY)
     assert refused.status_code == FORBIDDEN
     assert "identity_not_allowed" in refused.text
     with pytest.raises(OneCLIError, match=r"OneCLI\.identity\(\)"):
