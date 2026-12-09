@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Final, Generic, Literal, TypeVar, cast, overlo
 from onecli._auth_key import CreatedAuthKey
 from onecli._errors import OneCLIApiError, OneCLIError
 from onecli._js import js_prefix, js_trim
+from onecli._keys import key_kind
 from onecli._lifetime import iso_datetime, lifetime_fields
 from onecli._session_env import DEFAULT_HOME, check_home
 from onecli._sync._agent_session import AgentSession
@@ -102,6 +103,11 @@ _START_LOST: Final = (
 )
 # The owner part's rule for the vault of a start.
 _NEEDS_ONE_VAULT: Final = "agent_sessions.create needs a vault_id or a vault_name, and not both."
+# The identity part's rule for a vault that was given and names nothing.
+_EMPTY_VAULT: Final = (
+    "agent_sessions.create: a vault_id or a vault_name that is given must be text "
+    "that is not empty. Leave both out to start on the identity's own vault."
+)
 # For a new auth key whose answer never came: the key may exist with nobody holding it.
 _AUTH_KEY_LOST: Final = (
     "The call may have run: an auth key may have been made. List the identity's "
@@ -120,6 +126,27 @@ def _moment(value: datetime | str | None, name: str) -> str | None:
     if isinstance(value, datetime):
         return iso_datetime(value, name)
     return value
+
+
+def _destroys(name: str, option: str, value: object) -> dict[str, str | None]:
+    """The query of an option that destroys something: sent only for ``True``.
+
+    A value that is not a bool is refused: a caller with no type checker who
+    passes the text "false" must not get what ``True`` does. ``name`` is the
+    query's, ``option`` the caller's word for it.
+    """
+    if not isinstance(value, bool):
+        msg = f"{option} must be True or False."
+        raise OneCLIError(msg)
+    return {name: "true" if value else None}
+
+
+def _holds_auth_key(answer: object) -> bool:
+    """Whether an answer of ``auth_keys.create`` holds the auth key it was made to show.
+
+    It never raises, so its frame is in no traceback.
+    """
+    return key_kind(getattr(answer, "key", "")) == "auth_key"
 
 
 def _services(services: object) -> object:
@@ -360,7 +387,7 @@ class ServiceReads:
 
         Never a value. Their ids are what ``agent_sessions.create`` takes.
         ``deleted=True`` lists deleted services (restorable for 30 days) instead of
-        live ones. For an identity it answers 403.
+        live ones. With ``deleted=True`` an identity gets 403.
         """
         data = self._http.json(
             "GET",
@@ -553,7 +580,7 @@ class Services(ServiceReads):
         self._http.json(
             "DELETE",
             f"/v2/services/{seg(service_id)}",
-            query={"destroy": "true" if destroy else None},
+            query=_destroys("destroy", "destroy", destroy),
             timeout=timeout,
             max_retries=max_retries,
         )
@@ -656,6 +683,21 @@ class AgentSessions(Generic[_VaultOptionalT]):
     the owner part, which is what the bare name means, and ``Literal[True]``
     on the identity part.
     """
+
+    # The type in the brackets and the flag are one fact: a checker refuses
+    # the one without the other.
+    @overload
+    def __init__(
+        self: AgentSessions[Literal[False]],
+        http: Http,
+        *,
+        vault_optional: Literal[False] = False,
+    ) -> None: ...
+
+    @overload
+    def __init__(
+        self: AgentSessions[Literal[True]], http: Http, *, vault_optional: Literal[True]
+    ) -> None: ...
 
     def __init__(self, http: Http, *, vault_optional: bool = False) -> None:
         self._http = http
@@ -864,8 +906,13 @@ class AgentSessions(Generic[_VaultOptionalT]):
                 else _NEEDS_ONE_VAULT
             )
             raise OneCLIError(msg)
-        if not (by_id or by_name or self._vault_optional):
-            raise OneCLIError(_NEEDS_ONE_VAULT)
+        if not (by_id or by_name):
+            if not self._vault_optional:
+                raise OneCLIError(_NEEDS_ONE_VAULT)
+            # Only both left out means the identity's own vault. An empty one is
+            # most often a variable that was never set.
+            if vault_id is not None or vault_name is not None:
+                raise OneCLIError(_EMPTY_VAULT)
         # Everything that can be refused here is refused before anything is made.
         sandbox_home = check_home(DEFAULT_HOME if home is None else home)
         lifetime = lifetime_fields(
@@ -1236,7 +1283,7 @@ class Keys:
         self._http.json(
             "DELETE",
             f"/v2/keys/{seg(key_id)}",
-            query={"revokeAuthKeys": "true" if revoke_auth_keys else None},
+            query=_destroys("revokeAuthKeys", "revoke_auth_keys", revoke_auth_keys),
             timeout=timeout,
             max_retries=max_retries,
         )
@@ -1437,7 +1484,8 @@ class AuthKeys:
         Idempotency-Key: the server refuses one here. Do not put a retry of
         your own around it either. When it fails with no answer, a key may
         have been made that nobody holds: list the identity's auth keys,
-        revoke the one with your name, and only then make another.
+        revoke the one with your name, and only then make another. The same
+        error comes when the server's answer cannot be read.
 
         Two live auth keys of one identity cannot have the same name: 409, and
         ``details[0].issue`` is ``name_taken``.
@@ -1450,7 +1498,15 @@ class AuthKeys:
             timeout=timeout,
             max_retries=max_retries,
         )
-        return CreatedAuthKey(decode(NewAuthKey, data))
+        created = decode(NewAuthKey, data)
+        # The call ran, so a key exists. An answer without it is refused here,
+        # not later where ``key`` is read. The plain answer leaves this frame
+        # first: a traceback can show a frame's values.
+        del data
+        if not _holds_auth_key(created):
+            msg = f"OneCLI answered without the auth key. {_AUTH_KEY_LOST}"
+            raise OneCLIError(msg)
+        return CreatedAuthKey(created)
 
     def revoke(
         self,
@@ -1468,7 +1524,7 @@ class AuthKeys:
         self._http.json(
             "DELETE",
             f"/v2/identities/{seg(identity_id)}/auth-keys/{seg(key_id)}",
-            query={"endSessions": "true" if end_sessions else None},
+            query=_destroys("endSessions", "end_sessions", end_sessions),
             timeout=timeout,
             max_retries=max_retries,
         )

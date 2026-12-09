@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from onecli import AsyncOneCLIAgentSession, AsyncOneCLIIdentity
+    from onecli._async._http import AsyncHttp
 
 
 async def shapes(onecli: AsyncOneCLI) -> None:
@@ -217,6 +218,14 @@ async def identities_and_auth_keys(onecli: AsyncOneCLI) -> None:
     await keys.create("d1")  # pyright: ignore[reportCallIssue]  # ty: ignore[missing-argument]
     assert_type(await onecli.keys.revoke("k1", revoke_auth_keys=True), None)
     await onecli.agent_sessions.list(identity="d1")
+
+
+def agent_sessions_of_a_part(http: AsyncHttp) -> None:
+    """The type in the brackets and the flag a part makes it with are one fact."""
+    assert_type(AsyncAgentSessions(http), AsyncAgentSessions[Literal[False]])
+    assert_type(AsyncAgentSessions(http, vault_optional=True), AsyncAgentSessions[Literal[True]])
+    AsyncAgentSessions[Literal[True]](http)  # pyright: ignore[reportCallIssue]  # ty: ignore[invalid-argument-type]
+    AsyncAgentSessions[Literal[False]](http, vault_optional=True)  # pyright: ignore[reportArgumentType]  # ty: ignore[no-matching-overload]
 
 
 async def identity_part(me: AsyncOneCLIIdentity, onecli: AsyncOneCLI) -> None:

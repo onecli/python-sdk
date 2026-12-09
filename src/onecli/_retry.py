@@ -7,6 +7,9 @@ cannot do the work twice:
   again when no answer came or the server said "not now".
 - Every other call is tried again only on 429: the limiter answered before
   the call ran.
+
+A DELETE that is tried again can find its work done by the try before:
+``deleted_by_earlier_try`` says when its 404 means "done".
 """
 
 from __future__ import annotations
@@ -31,7 +34,9 @@ __all__ = [
     "StatusAnswer",
     "backoff_ms",
     "check_max_retries",
+    "deleted_by_earlier_try",
     "is_repeatable",
+    "may_have_run",
     "should_retry",
     "wait_ms",
 ]
@@ -47,6 +52,7 @@ _CAP_MS: Final = 8_000
 _RETRY_AFTER_SPREAD_MS: Final = 250
 _TOO_MANY: Final = 429
 _CONFLICT: Final = 409
+_NOT_FOUND: Final = 404
 # Answers that mean "not now" and say nothing about the call itself.
 _NOT_NOW: Final = frozenset({502, 503, 504})
 
@@ -89,6 +95,33 @@ def should_retry(*, method: RetryMethod, keyed: bool, attempt: int, outcome: Out
     if outcome.status == _CONFLICT:
         return method == "POST" and keyed and attempt > 1 and not outcome.replayed
     return False
+
+
+def may_have_run(outcome: Outcome) -> bool:
+    """Whether a try that ended this way may have done the call's work.
+
+    No answer came, or a "not now" came, which a proxy also sends after the
+    server ran the call. A 429 never did: the limiter answered before the call
+    ran.
+    """
+    return isinstance(outcome, NoAnswer) or outcome.status in _NOT_NOW
+
+
+def deleted_by_earlier_try(
+    method: RetryMethod, outcome: Outcome, *, earlier_try_may_have_run: bool
+) -> bool:
+    """Whether a DELETE is done although this try answered 404.
+
+    An earlier try of the same call may have run, so it deleted the thing and
+    this try found nothing left. A 404 with no such earlier try is the
+    caller's to see.
+    """
+    return (
+        method == "DELETE"
+        and earlier_try_may_have_run
+        and isinstance(outcome, StatusAnswer)
+        and outcome.status == _NOT_FOUND
+    )
 
 
 def backoff_ms(attempt: int, random: Callable[[], float] = _random.random) -> int:

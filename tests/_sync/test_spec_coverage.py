@@ -36,7 +36,7 @@ KEY = "_".join(["oc", "key", "speccoverage0123456789"])
 TOKEN = "_".join(["oc", "agent", "speccoverage0123456789"])
 AUTH_KEY = "_".join(["oc", "auth", "speccoverage0123456789"])
 # One body that every SDK method can read: a page, a session with its own vault and
-# gateway, an access request that a person answered.
+# gateway, an access request that a person answered, a new auth key with its key.
 BODY: dict[str, object] = {
     "data": [],
     "nextCursor": None,
@@ -46,6 +46,7 @@ BODY: dict[str, object] = {
     "status": "allowed",
     "vault": {"id": "v1", "name": "Prod"},
     "gateway": {"address": "gateway.test:443", "scheme": "https"},
+    "key": AUTH_KEY,
 }
 
 # A started agent session request, and the session its poll collects.

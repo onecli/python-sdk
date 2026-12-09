@@ -532,6 +532,21 @@ class TestANewAuthKey:
         assert "held = CreatedAuthKey(id='ak_1'" in printed
         assert "oc_auth_fr" not in printed
 
+    @pytest.mark.parametrize("secret", [KEY, TOKEN], ids=["a managing key", "a token"])
+    async def test_shows_no_part_of_an_answer_that_is_refused_for_holding_no_auth_key(
+        self, monkeypatch: pytest.MonkeyPatch, secret: str
+    ) -> None:
+        # Another kind of secret where the auth key should be: refused, and never shown.
+        record(monkeypatch, in_order(json_answer(201, {"id": "ak_1", "key": secret})))
+        keys = owner().auth_keys
+
+        async def create() -> object:
+            return await keys.create("idn_1", name="runner")
+
+        error = await failure(create)
+        assert "OneCLI answered without the auth key." in str(error)
+        assert shown(error) == []
+
 
 class TestAnAgentSessionRequest:
     async def test_shows_no_poll_token_when_the_servers_start_cannot_be_used(

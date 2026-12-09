@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from onecli import OneCLIAgentSession, OneCLIIdentity
+    from onecli._sync._http import Http
 
 
 def shapes(onecli: OneCLI) -> None:
@@ -214,6 +215,14 @@ def identities_and_auth_keys(onecli: OneCLI) -> None:
     keys.create("d1")  # pyright: ignore[reportCallIssue]  # ty: ignore[missing-argument]
     assert_type(onecli.keys.revoke("k1", revoke_auth_keys=True), None)
     onecli.agent_sessions.list(identity="d1")
+
+
+def agent_sessions_of_a_part(http: Http) -> None:
+    """The type in the brackets and the flag a part makes it with are one fact."""
+    assert_type(AgentSessions(http), AgentSessions[Literal[False]])
+    assert_type(AgentSessions(http, vault_optional=True), AgentSessions[Literal[True]])
+    AgentSessions[Literal[True]](http)  # pyright: ignore[reportCallIssue]  # ty: ignore[invalid-argument-type]
+    AgentSessions[Literal[False]](http, vault_optional=True)  # pyright: ignore[reportArgumentType]  # ty: ignore[no-matching-overload]
 
 
 def identity_part(me: OneCLIIdentity, onecli: OneCLI) -> None:

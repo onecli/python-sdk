@@ -220,8 +220,8 @@ AgentSessionStatus = Literal["live", "paused", "expired", "ended"]
 """``live``: its token works. ``paused``: not over, but its token does not work
 now, because its starter can no longer use the vault: a person taken off it,
 or an identity that is paused. It works again by itself when the starter can.
-``expired``: its end date passed. ``ended``:
-someone ended it, or its key was revoked. Only a ``live`` session can make a call.
+``expired``: its end date passed. ``ended``: someone ended it, its key was
+revoked, or its identity was deleted. Only a ``live`` session can make a call.
 """
 AgentSessionServiceKind = Literal["app", "api_key", "llm_key", "source"]
 """What a session lists: a service of its vault, or a source (a password manager)."""

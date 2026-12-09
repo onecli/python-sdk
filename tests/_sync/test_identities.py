@@ -13,6 +13,7 @@ import pickle
 import re
 from typing import TYPE_CHECKING, Any, cast
 
+import httpx2
 import pytest
 
 from onecli import (
@@ -28,11 +29,11 @@ from onecli import (
     VaultReads,
 )
 from onecli.types import NewAuthKey
-from tests._sync.recording import record
-from tests.stubs import RecordedCall, in_order, json_answer, lost, v2_error
+from tests._sync.recording import fake_clock, record
+from tests.stubs import RecordedCall, fail, in_order, json_answer, lost, v2_error
 
 if TYPE_CHECKING:
-    import httpx2
+    from collections.abc import Callable, Iterator
 
 
 URL = "https://api.test"
@@ -113,6 +114,12 @@ def owner() -> OneCLI:
 
 def identity_part() -> OneCLIIdentity:
     return OneCLI.identity(auth_key=AUTH_KEY, url=URL)
+
+
+def drain(rows: Iterator[object]) -> None:
+    """Read an iterator to its end."""
+    for _ in rows:
+        pass
 
 
 def lines(calls: list[RecordedCall]) -> list[str]:
@@ -233,12 +240,76 @@ class TestIdentities:
             lambda: oc.auth_keys.list(""),
             lambda: oc.auth_keys.create("", name="runner"),
             lambda: oc.auth_keys.revoke("idn_1", ""),
+            lambda: oc.auth_keys.revoke("", "ak_1"),
+            lambda: oc.identities.update("", paused=True),
+            lambda: drain(oc.identities.iterate("")),
+            lambda: drain(oc.auth_keys.iterate("")),
         ):
             with pytest.raises(OneCLIError, match="id is required"):
                 call()
-        with pytest.raises(OneCLIError):
+        with pytest.raises(OneCLIError, match="An id cannot be"):
             oc.identities.update("..", paused=True)
         assert calls == []
+
+    def test_iterate_asks_for_pages_of_the_size_given(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = record(monkeypatch, in_order(page([IDENTITY], "c2"), page([IDENTITY])))
+        drain(owner().identities.iterate("vlt_1", limit=5))
+        assert lines(calls) == [
+            "GET /v2/vaults/vlt_1/identities?limit=5",
+            "GET /v2/vaults/vlt_1/identities?limit=5&cursor=c2",
+        ]
+
+
+# Every call this change added, on both parts, given a time limit and no second try.
+ONCE: dict[str, Any] = {"timeout": 3.0, "max_retries": 0}
+OWNER_CALLS: dict[str, Callable[[OneCLI], object]] = {
+    "identities.list": lambda oc: oc.identities.list("vlt_1", **ONCE),
+    "identities.iterate": lambda oc: drain(oc.identities.iterate("vlt_1", **ONCE)),
+    "identities.create": lambda oc: oc.identities.create("vlt_1", name="x", **ONCE),
+    "identities.get": lambda oc: oc.identities.get("idn_1", **ONCE),
+    "identities.update": lambda oc: oc.identities.update("idn_1", paused=True, **ONCE),
+    "identities.delete": lambda oc: oc.identities.delete("idn_1", **ONCE),
+    "auth_keys.list": lambda oc: oc.auth_keys.list("idn_1", **ONCE),
+    "auth_keys.iterate": lambda oc: drain(oc.auth_keys.iterate("idn_1", **ONCE)),
+    "auth_keys.create": lambda oc: oc.auth_keys.create("idn_1", name="runner", **ONCE),
+    "auth_keys.revoke": lambda oc: oc.auth_keys.revoke("idn_1", "ak_1", **ONCE),
+}
+IDENTITY_CALLS: dict[str, Callable[[OneCLIIdentity], object]] = {
+    "me": lambda me: me.me(**ONCE),
+    "vaults.list": lambda me: me.vaults.list(**ONCE),
+    "vaults.get": lambda me: me.vaults.get("vlt_1", **ONCE),
+    "services.list": lambda me: me.services.list("vlt_1", **ONCE),
+    "vaults.sources": lambda me: me.vaults.sources("vlt_1", **ONCE),
+    "agent_sessions.create": lambda me: me.agent_sessions.create(services="all", **ONCE),
+}
+
+
+class TestPerCallOptions:
+    """A busy server (429) is asked again by default: only ``max_retries=0`` stops at one try."""
+
+    @pytest.mark.parametrize("name", OWNER_CALLS)
+    def test_an_owner_call_passes_on_its_time_limit_and_its_tries(
+        self, monkeypatch: pytest.MonkeyPatch, name: str
+    ) -> None:
+        fake_clock(monkeypatch)
+        calls = record(monkeypatch, lambda _call: fail(429))
+        with pytest.raises(OneCLIApiError):
+            OWNER_CALLS[name](owner())
+        # One try, given what is left of the three seconds.
+        assert [call.timeout for call in calls] == [pytest.approx(3.0, abs=0.5)]
+
+    @pytest.mark.parametrize("name", IDENTITY_CALLS)
+    def test_an_identity_call_passes_on_its_time_limit_and_its_tries(
+        self, monkeypatch: pytest.MonkeyPatch, name: str
+    ) -> None:
+        fake_clock(monkeypatch)
+        calls = record(monkeypatch, lambda _call: fail(429))
+        with pytest.raises(OneCLIApiError):
+            IDENTITY_CALLS[name](identity_part())
+        # One try, given what is left of the three seconds.
+        assert [call.timeout for call in calls] == [pytest.approx(3.0, abs=0.5)]
 
 
 class TestAuthKeys:
@@ -305,12 +376,38 @@ class TestAuthKeys:
             AUTH_KEY not in f"{answer!r} {answer} {answer.model_dump()} {answer.model_dump_json()}"
         )
 
-    def test_a_created_key_read_from_an_answer_with_nothing_in_it_still_prints(self) -> None:
+    def test_a_created_key_read_from_an_answer_that_lacks_a_field_still_prints(self) -> None:
         # An answer read loosely can lack a field: nothing here raises for one.
+        # The key is never one of them: ``auth_keys.create`` refuses such an answer.
         empty = CreatedAuthKey(object())
         assert (empty.id, empty.name, empty.expires_at, empty.last_used_at) == ("", "", "", None)
-        assert empty.key == ""
         assert str(empty) == "CreatedAuthKey()"
+
+    @pytest.mark.parametrize(
+        ("answer", "said"),
+        [
+            (httpx2.Response(201, content=b""), "OneCLI answered with no body."),
+            (
+                httpx2.Response(201, content=b"<html>"),
+                "OneCLI answered with a body that is not JSON.",
+            ),
+            (json_answer(201, LISTED), "OneCLI answered without the auth key."),
+            (json_answer(201, {**LISTED, "key": KEY}), "OneCLI answered without the auth key."),
+            (json_answer(201, {**LISTED, "key": 7}), "OneCLI answered without the auth key."),
+            (json_answer(201, [AUTH_KEY]), "OneCLI answered without the auth key."),
+        ],
+        ids=["no body", "not JSON", "no key", "another kind of key", "a number", "a list"],
+    )
+    def test_create_refuses_an_answer_without_the_auth_key_at_the_call(
+        self, monkeypatch: pytest.MonkeyPatch, answer: httpx2.Response, said: str
+    ) -> None:
+        calls = record(monkeypatch, in_order(answer))
+        with pytest.raises(OneCLIError) as caught:
+            owner().auth_keys.create("idn_1", name="runner")
+        # The call ran, so a key exists: the error says how to find it.
+        assert str(caught.value).endswith(f"{said} {MAY_HAVE_RUN}")
+        assert KEY not in str(caught.value)
+        assert len(calls) == 1
 
     def test_create_sends_no_idempotency_key_the_server_refuses_one_on_this_call(
         self, monkeypatch: pytest.MonkeyPatch
@@ -378,6 +475,24 @@ class TestAuthKeys:
         ]
         # A DELETE carries no body: the option is part of the address.
         assert [call.body for call in calls] == [None, None, None]
+
+    @pytest.mark.parametrize("given", ["false", "true", 0, 1, None])
+    def test_an_option_that_destroys_is_true_false_or_left_out(
+        self, monkeypatch: pytest.MonkeyPatch, given: object
+    ) -> None:
+        # Read by truth, the text "false" would end sessions that were meant to stay.
+        calls = record(monkeypatch, lambda _call: json_answer(204))
+        oc = owner()
+        refused: dict[str, Callable[[Any], object]] = {
+            "end_sessions": lambda value: oc.auth_keys.revoke("idn_1", "ak_1", end_sessions=value),
+            "revoke_auth_keys": lambda value: oc.keys.revoke("k1", revoke_auth_keys=value),
+            "destroy": lambda value: oc.services.delete("svc_1", destroy=value),
+        }
+        for option, call in refused.items():
+            with pytest.raises(OneCLIError) as caught:
+                call(given)
+            assert str(caught.value) == f"{option} must be True or False."
+        assert calls == []
 
 
 class TestTheIdentityPart:
@@ -522,6 +637,37 @@ class TestAgentSessionsCreateOnTheIdentityPart:
             "agent_sessions.create takes a vault_id or a vault_name, not both."
         )
         assert calls == []
+
+    @pytest.mark.parametrize(
+        "vault",
+        [{"vault_id": ""}, {"vault_name": ""}, {"vault_id": 7}, {"vault_id": "", "vault_name": ""}],
+        ids=["an empty id", "an empty name", "a number", "both empty"],
+    )
+    def test_refuses_a_vault_that_is_given_and_names_nothing_before_any_call(
+        self, monkeypatch: pytest.MonkeyPatch, vault: dict[str, object]
+    ) -> None:
+        # Most often a variable that was never set: never a silent start on the own vault.
+        calls = record(monkeypatch)
+        with pytest.raises(OneCLIError) as caught:
+            cast("Any", identity_part().agent_sessions.create)(services="all", **vault)
+        assert str(caught.value) == (
+            "agent_sessions.create: a vault_id or a vault_name that is given must be text "
+            "that is not empty. Leave both out to start on the identity's own vault."
+        )
+        assert calls == []
+
+    def test_an_answer_that_is_not_json_says_a_session_may_have_started(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = record(monkeypatch, in_order(httpx2.Response(201, content=b"<html>")))
+        with pytest.raises(OneCLIError) as caught:
+            identity_part().agent_sessions.create(services="all")
+        assert str(caught.value).endswith(
+            "OneCLI answered with a body that is not JSON. "
+            "The call may have run: a session may have started. Find it with "
+            'agent_sessions.list(q=name, status="live") and end it with agent_sessions.end(id).'
+        )
+        assert len(calls) == 1
 
     def test_the_owner_part_still_refuses_a_start_with_no_vault_before_any_call(
         self, monkeypatch: pytest.MonkeyPatch

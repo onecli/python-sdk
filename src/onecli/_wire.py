@@ -394,11 +394,14 @@ def _is_detail(value: object) -> bool:
     return all(isinstance(_field(value, k), str) for k in ("field", "issue", "message"))
 
 
-def not_json(url: str, status: int) -> OneCLIRequestError:
-    """The error for an answer whose body is not JSON."""
-    return OneCLIRequestError(
-        "OneCLI answered with a body that is not JSON.", url=url, status_code=status
-    )
+def unread(message: str, *, url: str, status: int, if_lost: str | None) -> OneCLIRequestError:
+    """The error for an answer whose body cannot be read.
+
+    A call that carries ``if_lost`` shows something once. It ran, so the error
+    says how to find what it made.
+    """
+    text = message if if_lost is None else f"{message} {if_lost}"
+    return OneCLIRequestError(text, url=url, status_code=status)
 
 
 # Reading answers ------------------------------------------------------------

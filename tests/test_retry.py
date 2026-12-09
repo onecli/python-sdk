@@ -17,7 +17,9 @@ from onecli._retry import (
     StatusAnswer,
     backoff_ms,
     check_max_retries,
+    deleted_by_earlier_try,
     is_repeatable,
+    may_have_run,
     should_retry,
     wait_ms,
 )
@@ -95,6 +97,45 @@ def test_should_retry(
     method: RetryMethod, keyed: bool, attempt: int, outcome: Outcome, expected: bool
 ) -> None:
     assert should_retry(method=method, keyed=keyed, attempt=attempt, outcome=outcome) is expected
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected"),
+    [
+        (NO_ANSWER, True),
+        (status(502), True),
+        (status(503), True),
+        (status(504), True),
+        # The limiter answered before the call ran.
+        (status(429), False),
+        (status(404), False),
+        (status(500), False),
+        (status(204), False),
+    ],
+)
+def test_may_have_run(outcome: Outcome, expected: bool) -> None:
+    assert may_have_run(outcome) is expected
+
+
+@pytest.mark.parametrize(
+    ("method", "outcome", "earlier", "expected"),
+    [
+        ("DELETE", status(404), True, True),
+        # A 404 with no earlier try that may have run is the caller's to see.
+        ("DELETE", status(404), False, False),
+        ("DELETE", status(403), True, False),
+        ("DELETE", NO_ANSWER, True, False),
+        # The rule is for DELETE only.
+        ("GET", status(404), True, False),
+        ("PUT", status(404), True, False),
+        ("POST", status(404), True, False),
+    ],
+)
+def test_deleted_by_earlier_try(
+    method: RetryMethod, outcome: Outcome, earlier: bool, expected: bool
+) -> None:
+    done = deleted_by_earlier_try(method, outcome, earlier_try_may_have_run=earlier)
+    assert done is expected
 
 
 class TestTheWaitBetweenTries:
