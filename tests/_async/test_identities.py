@@ -67,9 +67,14 @@ LISTED: dict[str, object] = {
     "lastUsedAt": None,
 }
 CREATED: dict[str, object] = {**LISTED, "key": AUTH_KEY}
-# What GET /v2/identity answers. An identity that reads itself may change nothing.
+# What GET /v2/identity answers. An identity that reads itself may change
+# nothing and is shown no people.
 SELF: dict[str, object] = {
-    "identity": {**IDENTITY, "canChange": False},
+    "identity": {
+        **IDENTITY,
+        "canChange": False,
+        "createdBy": {"person": None, "keyName": None},
+    },
     "organization": {"id": "org_1", "name": "Acme", "slug": "acme"},
     "authKey": {"id": "ak_1", "name": "runner", "expiresAt": "2027-03-07T12:00:00.000Z"},
 }
@@ -509,6 +514,7 @@ class TestTheIdentityPart:
         me = await identity_part().me()
         assert wire(me) == SELF
         assert me.identity.can_change is False
+        assert (me.identity.created_by.person, me.identity.created_by.key_name) == (None, None)
         assert (me.organization.slug, me.auth_key.expires_at) == (
             "acme",
             "2027-03-07T12:00:00.000Z",
