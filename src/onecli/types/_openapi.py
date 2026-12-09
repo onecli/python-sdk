@@ -859,7 +859,7 @@ class Identity(Model):
     """
     created_by: Annotated[IdentityCreatedBy, Field(alias="createdBy")]
     """
-    Names only: never a key's id.
+    Names only: never a key's id. An identity is shown no people: when it reads itself (GET /v2/identity) both are null.
     """
     description: str | None
     id: str
@@ -892,16 +892,16 @@ class Identity(Model):
 
 class IdentityCreatedBy(Model):
     """
-    Names only: never a key's id.
+    Names only: never a key's id. An identity is shown no people: when it reads itself (GET /v2/identity) both are null.
     """
 
     key_name: Annotated[str | None, Field(alias="keyName")]
     """
-    The name of the API key that made it. null: a person made it in the dashboard, or onecli login did (a sign-in's auth key has no API key behind it).
+    The name of the API key that made it. null: a person made it in the dashboard, onecli login did (a sign-in's auth key has no API key behind it), or an identity reads itself.
     """
     person: str | None
     """
-    The name of who made it, or their email. null: the account is gone.
+    The name of who made it, or their email. null: the account is gone, or an identity reads itself.
     """
 
 
