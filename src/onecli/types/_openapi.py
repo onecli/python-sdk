@@ -164,7 +164,7 @@ class AgentSessionDetails(Model):
     started_by: Annotated[AgentSessionStartedBy, Field(alias="startedBy")]
     status: Annotated[Literal["live", "paused", "expired", "ended"], OpenEnum]
     """
-    live: its token works. paused: it is not over, but its token does not work now, because the person who started it can no longer use this vault. It works again by itself when they can, and until then it can still be renamed, changed and ended. In words for a person: "Paused: <name> can no longer use this vault. It works again when they can." expired: its end date has passed. ended: someone ended it, or its key was revoked. An expired or ended session stays listed for 30 days.
+    live: its token works. paused: it is not over, but its token does not work now, because what started it cannot use this vault now: the person can no longer use it, or the identity is paused (startedBy.identity.paused). It works again by itself when that changes, and until then it can still be renamed, changed and ended. In words for a person: "Paused: <name> can no longer use this vault. It works again when they can." expired: its end date has passed. ended: someone ended it, its key was revoked, or its identity was deleted. An expired or ended session stays listed for 30 days.
     """
     vault: AgentSessionVault
     vault_id: Annotated[str, Field(alias="vaultId")]
@@ -231,19 +231,38 @@ class AgentSessionService(Model):
 
 
 class AgentSessionStartedBy(Model):
+    identity: AgentSessionStartingIdentity | None
     key_name: Annotated[str | None, Field(alias="keyName")]
     """
     The API key's name, for key. null otherwise.
     """
     person: str | None
     """
-    The member's name, else their email: who started it, or who approved its request. null: that account is gone, and the session works no more.
+    The member's name, else their email: who started it, or who approved its request. For a computer: its person. null: a vault's identity started it, or that account is gone and the session works no more.
     """
-    via: Annotated[Literal["dashboard", "key", "request"], OpenEnum]
+    via: Annotated[Literal["dashboard", "key", "request", "identity"], OpenEnum]
     """
-    dashboard: a person in the dashboard. key: an API key (the CLI and the SDKs use one). request: a person approved the agent's own request.
+    dashboard: a person in the dashboard. key: an API key. request: a person approved the agent's own request. identity: an identity's auth key (onecli run on a signed-in computer, or a vault's identity).
     """
     your_key: Annotated[AgentSessionStartingKey | None, Field(alias="yourKey")]
+
+
+class AgentSessionStartingIdentity(Model):
+    """
+    For identity: the identity that started it. null otherwise.
+    """
+
+    deleted: bool
+    """
+    true: the identity was deleted, and this session ended.
+    """
+    id: str
+    kind: Annotated[Literal["vault", "computer"], OpenEnum]
+    name: str
+    paused: bool
+    """
+    true: a person paused the identity, so this session is paused until it is turned on.
+    """
 
 
 class AgentSessionStartingKey(Model):
@@ -304,7 +323,7 @@ class AgentSessionSummary(Model):
     started_by: Annotated[AgentSessionStartedBy, Field(alias="startedBy")]
     status: Annotated[Literal["live", "paused", "expired", "ended"], OpenEnum]
     """
-    live: its token works. paused: it is not over, but its token does not work now, because the person who started it can no longer use this vault. It works again by itself when they can, and until then it can still be renamed, changed and ended. In words for a person: "Paused: <name> can no longer use this vault. It works again when they can." expired: its end date has passed. ended: someone ended it, or its key was revoked. An expired or ended session stays listed for 30 days.
+    live: its token works. paused: it is not over, but its token does not work now, because what started it cannot use this vault now: the person can no longer use it, or the identity is paused (startedBy.identity.paused). It works again by itself when that changes, and until then it can still be renamed, changed and ended. In words for a person: "Paused: <name> can no longer use this vault. It works again when they can." expired: its end date has passed. ended: someone ended it, its key was revoked, or its identity was deleted. An expired or ended session stays listed for 30 days.
     """
     vault: AgentSessionVault
     vault_id: Annotated[str, Field(alias="vaultId")]
@@ -542,14 +561,20 @@ class AuditEntry(Model):
     action: str
     actor: AuditEntryActor | None
     """
-    The person who acted. null on a system row.
+    The person who acted. null unless actorKind is user.
     """
-    actor_kind: Annotated[Annotated[Literal["user", "system"], OpenEnum], Field(alias="actorKind")]
+    actor_kind: Annotated[
+        Annotated[Literal["user", "system", "identity"], OpenEnum], Field(alias="actorKind")
+    ]
     """
-    user: a person acted. system: the platform acted on its own, named by systemActor.
+    user: a person acted. system: the platform acted on its own, named by systemActor. identity: an identity acted, named by identity.
     """
     created_at: Annotated[str, Field(alias="createdAt")]
     id: str
+    identity: AuditEntryIdentity | None
+    """
+    The identity that acted. null unless actorKind is identity.
+    """
     metadata: Any | None = None
     """
     What the action was about: ids and names, never a value.
@@ -563,11 +588,37 @@ class AuditEntry(Model):
 
 class AuditEntryActor(Model):
     """
-    The person who acted. null on a system row.
+    The person who acted. null unless actorKind is user.
     """
 
     email: str
     user_id: Annotated[str, Field(alias="userId")]
+
+
+class AuditEntryIdentity(Model):
+    """
+    The identity that acted. null unless actorKind is identity.
+    """
+
+    id: str
+    name: str
+
+
+class AuthKey(Model):
+    created_at: Annotated[str, Field(alias="createdAt")]
+    """
+    ISO 8601.
+    """
+    expires_at: Annotated[str, Field(alias="expiresAt")]
+    """
+    ISO 8601. An auth key always ends.
+    """
+    id: str
+    last_used_at: Annotated[str | None, Field(alias="lastUsedAt")]
+    """
+    ISO 8601, to the minute. null: never used.
+    """
+    name: str
 
 
 class ChangeAgentSession(Model):
@@ -636,7 +687,7 @@ class CollectedAgentSessionRequest(Model):
     started_by: Annotated[AgentSessionStartedBy, Field(alias="startedBy")]
     status: Annotated[Literal["live", "paused", "expired", "ended"], OpenEnum]
     """
-    live: its token works. paused: it is not over, but its token does not work now, because the person who started it can no longer use this vault. It works again by itself when they can, and until then it can still be renamed, changed and ended. In words for a person: "Paused: <name> can no longer use this vault. It works again when they can." expired: its end date has passed. ended: someone ended it, or its key was revoked. An expired or ended session stays listed for 30 days.
+    live: its token works. paused: it is not over, but its token does not work now, because what started it cannot use this vault now: the person can no longer use it, or the identity is paused (startedBy.identity.paused). It works again by itself when that changes, and until then it can still be renamed, changed and ended. In words for a person: "Paused: <name> can no longer use this vault. It works again when they can." expired: its end date has passed. ended: someone ended it, its key was revoked, or its identity was deleted. An expired or ended session stays listed for 30 days.
     """
     token: Annotated[str, Field(repr=False, exclude=True)]
     """
@@ -683,13 +734,26 @@ class Counts(Model):
     """
 
 
+class CreateAuthKey(Model):
+    expires_in_days: Annotated[int | None, Field(alias="expiresInDays")] = None
+    """
+    1 to 365. Unset: 90 days. There is no never.
+    """
+    name: str
+
+
+class CreateIdentity(Model):
+    description: str | None = None
+    name: str
+
+
 class CreateKey(Model):
     expires_in_days: Annotated[int | None, Field(alias="expiresInDays")] = None
     """
     1 to 365. Unset: 90 days. null: no expiry.
     """
     name: str
-    permissions: list[Annotated[Literal["manage", "use", "approve"], OpenEnum]] | None = None
+    permissions: list[Annotated[Literal["manage", "approve"], OpenEnum]] | None = None
     """
     Default: manage only.
     """
@@ -780,10 +844,113 @@ class Health(Model):
     """
 
 
+class Identity(Model):
+    auth_key_count: Annotated[int, Field(alias="authKeyCount")]
+    """
+    Its auth keys that are neither revoked nor run out.
+    """
+    can_change: Annotated[bool, Field(alias="canChange")]
+    """
+    Whether you may rename, pause, turn on and delete it, and for a vault's identity make and revoke its auth keys. Always false when an identity reads itself.
+    """
+    created_at: Annotated[str, Field(alias="createdAt")]
+    """
+    ISO 8601.
+    """
+    created_by: Annotated[IdentityCreatedBy, Field(alias="createdBy")]
+    """
+    Names only: never a key's id.
+    """
+    description: str | None
+    id: str
+    kind: Annotated[Literal["vault", "computer"], OpenEnum]
+    """
+    vault: it belongs to one vault and reaches that vault. computer: a person's computer, made by onecli login, which reaches the vaults its person can use.
+    """
+    last_used_at: Annotated[str | None, Field(alias="lastUsedAt")]
+    """
+    ISO 8601, to the minute. null: never used.
+    """
+    live_session_count: Annotated[int, Field(alias="liveSessionCount")]
+    """
+    The agent sessions it started that are not over.
+    """
+    name: str
+    owner: IdentityOwner | None
+    """
+    A computer's person. null for a vault's identity.
+    """
+    paused: bool
+    """
+    true: a person paused it. Its auth keys are refused and its agent sessions are paused, until it is turned on again.
+    """
+    vault_id: Annotated[str | None, Field(alias="vaultId")]
+    """
+    The vault of a vault's identity. null for a computer.
+    """
+
+
+class IdentityCreatedBy(Model):
+    """
+    Names only: never a key's id.
+    """
+
+    key_name: Annotated[str | None, Field(alias="keyName")]
+    """
+    The name of the API key that made it. null: a person made it in the dashboard, or onecli login did (a sign-in's auth key has no API key behind it).
+    """
+    person: str | None
+    """
+    The name of who made it, or their email. null: the account is gone.
+    """
+
+
+class IdentityOwner(Model):
+    """
+    A computer's person. null for a vault's identity.
+    """
+
+    email: str
+    id: str
+    name: str
+
+
+class IdentitySelf(Model):
+    auth_key: Annotated[IdentitySelfAuthKey, Field(alias="authKey")]
+    """
+    The auth key this call was made with.
+    """
+    identity: Identity
+    organization: IdentitySelfOrganization
+
+
+class IdentitySelfAuthKey(Model):
+    """
+    The auth key this call was made with.
+    """
+
+    expires_at: Annotated[str, Field(alias="expiresAt")]
+    """
+    ISO 8601.
+    """
+    id: str
+    name: str
+
+
+class IdentitySelfOrganization(Model):
+    id: str
+    name: str
+    slug: str | None
+
+
 class Key(Model):
     agent_kind: Annotated[str | None, Field(alias="agentKind")]
     """
     For a key `onecli login` made: which agent signed in (claude, codex, ...), as the CLI said. A label only. null: unknown.
+    """
+    auth_key_count: Annotated[int, Field(alias="authKeyCount")]
+    """
+    The live auth keys this key made. Revoking the key leaves them working, unless revokeAuthKeys=true. The auth key of a sign-in (onecli login) is not counted: the sign-in made it, not the API key it also made.
     """
     created_at: Annotated[str, Field(alias="createdAt")]
     """
@@ -803,7 +970,7 @@ class Key(Model):
     ISO 8601, to the minute. null: never used.
     """
     name: str
-    permissions: list[Annotated[Literal["manage", "use", "approve"], OpenEnum]]
+    permissions: list[Annotated[Literal["manage", "approve"], OpenEnum]]
 
 
 class CreatedKey(Key):
@@ -874,6 +1041,13 @@ class NetworkTarget(Model):
     kind: Literal["network"] = "network"
     method: Annotated[Literal["GET", "POST", "PUT", "PATCH", "DELETE"], OpenEnum] | None = None
     path_pattern: Annotated[str | None, Field(alias="pathPattern")] = None
+
+
+class NewAuthKey(AuthKey):
+    key: Annotated[str, Field(repr=False, exclude=True)]
+    """
+    The auth key itself (oc_auth_...). Shown here once. Store it now: it cannot be read again.
+    """
 
 
 class OrgApp(Model):
@@ -1455,7 +1629,7 @@ class Source(Model):
 
 class StartAgentSession(Model):
     """
-    Send at most one of expiresIn, expiresAt and noExpiry. None: the session runs for 1 hour.
+    Send exactly one of vaultId and vaultName (a vault's identity may send neither). Send at most one of expiresIn, expiresAt and noExpiry. None: the session runs for 1 hour.
     """
 
     expires_at: Annotated[str | None, Field(alias="expiresAt")] = None
@@ -1496,7 +1670,7 @@ class StartAgentSession(Model):
     """
     vault_id: Annotated[str | None, Field(alias="vaultId")] = None
     """
-    The vault the session is on, by id. One you can use. Send this or vaultName.
+    The vault the session is on, by id. One you can use. Send this or vaultName. Only a vault's identity may leave both out: the session is then on its own vault.
     """
     vault_name: Annotated[str | None, Field(alias="vaultName")] = None
     """
@@ -1562,7 +1736,7 @@ class StartedAgentSession(Model):
     started_by: Annotated[AgentSessionStartedBy, Field(alias="startedBy")]
     status: Annotated[Literal["live", "paused", "expired", "ended"], OpenEnum]
     """
-    live: its token works. paused: it is not over, but its token does not work now, because the person who started it can no longer use this vault. It works again by itself when they can, and until then it can still be renamed, changed and ended. In words for a person: "Paused: <name> can no longer use this vault. It works again when they can." expired: its end date has passed. ended: someone ended it, or its key was revoked. An expired or ended session stays listed for 30 days.
+    live: its token works. paused: it is not over, but its token does not work now, because what started it cannot use this vault now: the person can no longer use it, or the identity is paused (startedBy.identity.paused). It works again by itself when that changes, and until then it can still be renamed, changed and ended. In words for a person: "Paused: <name> can no longer use this vault. It works again when they can." expired: its end date has passed. ended: someone ended it, its key was revoked, or its identity was deleted. An expired or ended session stays listed for 30 days.
     """
     token: Annotated[str, Field(repr=False, exclude=True)]
     """
@@ -1616,6 +1790,18 @@ class ToolPermission(Model):
 class ToolPermissionWrite(Model):
     level: Annotated[Literal["allow", "ask", "never"], OpenEnum]
     tool: str
+
+
+class UpdateIdentity(Model):
+    description: str | None = None
+    """
+    null or empty: no description.
+    """
+    name: str | None = None
+    paused: bool | None = None
+    """
+    true: pause it. false: turn it on again.
+    """
 
 
 class Usage(Model):
