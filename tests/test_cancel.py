@@ -20,7 +20,7 @@ import httpx2
 import pytest
 
 import onecli._async._io
-from onecli import AsyncOneCLI, OneCLIError, SandboxAgent
+from onecli import AsyncAgentSession, AsyncOneCLI, OneCLIError
 from tests._async.recording import FakeClock, record
 from tests.stubs import RecordedCall, call_of, json_answer, v2_error
 
@@ -32,14 +32,18 @@ pytestmark = pytest.mark.anyio
 URL = "https://api.test"
 # Made from parts, so no key-shaped text is in this file.
 KEY = "_".join(["oc", "key", "canceltest0123456789"])
-CREATED = {
-    "id": "agt_1",
+TOKEN = "_".join(["oc", "agent", "canceltest0123456789"])
+STARTED: dict[str, object] = {
+    "id": "ses_1",
     "name": "box",
     "vaultId": "vlt_1",
+    "status": "live",
+    "services": [],
+    "serviceCount": 0,
     "createdAt": "2026-12-02T12:00:00.000Z",
     "expiresAt": None,
     "gateway": {"address": "gw.test:443", "scheme": "https"},
-    "credential": "_".join(["oc", "agent", "canceltest0123456789"]),
+    "token": TOKEN,
 }
 
 
@@ -112,7 +116,7 @@ class TestACancelledScope:
             await oc.vaults.list()
         with anyio.CancelScope() as again:
             again.cancel()
-            await oc.agents.create(vault_id="vlt_1")
+            await oc.agent_sessions.create(vault_id="vlt_1", services="all")
         assert scope.cancelled_caught
         assert again.cancelled_caught
         assert calls == []
@@ -195,53 +199,51 @@ class TestAsyncioWays:
         assert len(stalls.calls) == 1
 
 
-class TestLeavingAnAgentsBlock:
-    async def test_disconnects_the_agent_when_the_block_is_cancelled(self) -> None:
-        stalls = Stalls(json_answer(201, CREATED), json_answer(204))
+class TestLeavingASessionsBlock:
+    async def test_ends_the_session_when_the_block_is_cancelled(self) -> None:
+        stalls = Stalls(json_answer(201, STARTED), json_answer(204))
         oc = owner(stalls)
         with anyio.CancelScope() as scope:
-            async with await oc.agents.create(vault_id="vlt_1", no_expiry=True):
+            async with await oc.agent_sessions.create(
+                vault_id="vlt_1", services="all", no_expiry=True
+            ):
                 scope.cancel()
                 await anyio.sleep_forever()
         assert scope.cancelled_caught
         assert [call.line for call in stalls.calls] == [
-            "POST /v2/agents",
-            "DELETE /v2/agents/agt_1",
+            "POST /v2/agent-sessions",
+            "DELETE /v2/agent-sessions/ses_1",
         ]
 
-    async def test_a_failed_disconnect_does_not_hide_the_cancel(self) -> None:
+    async def test_a_failed_end_does_not_hide_the_cancel(self) -> None:
         down = json_answer(400, {"error": "no"})
-        stalls = Stalls(json_answer(201, CREATED), down)
+        stalls = Stalls(json_answer(201, STARTED), down)
         oc = owner(stalls)
-        notes: list[str] = []
         with anyio.CancelScope() as scope:
-            try:
-                async with await oc.agents.create(vault_id="vlt_1", no_expiry=True):
-                    scope.cancel()
-                    await anyio.sleep_forever()
-            except BaseException as error:
-                notes = list(getattr(error, "__notes__", []))
-                raise
+            async with await oc.agent_sessions.create(
+                vault_id="vlt_1", services="all", no_expiry=True
+            ):
+                scope.cancel()
+                await anyio.sleep_forever()
+        # The failed end is dropped. The cancel goes on as a cancel.
         assert scope.cancelled_caught
-        assert notes == [
-            f"Disconnecting agent agt_1 failed too: [URL={URL}/v2/agents/agt_1] [StatusCode=400] no"
-        ]
+        assert stalls.calls[-1].line == "DELETE /v2/agent-sessions/ses_1"
 
-    async def test_a_failed_disconnect_after_an_error_is_raised_with_the_error_as_its_context(
-        self,
-    ) -> None:
-        stalls = Stalls(json_answer(201, CREATED), json_answer(400, {"error": "no"}))
+    async def test_a_failed_end_does_not_hide_the_blocks_own_error(self) -> None:
+        stalls = Stalls(json_answer(201, STARTED), json_answer(400, {"error": "no"}))
         oc = owner(stalls)
         msg = "the work failed"
-        with pytest.raises(OneCLIError, match=r"no$") as caught:
-            async with await oc.agents.create(vault_id="vlt_1", no_expiry=True):
+        with pytest.raises(RuntimeError, match=msg) as caught:
+            async with await oc.agent_sessions.create(
+                vault_id="vlt_1", services="all", no_expiry=True
+            ):
                 raise RuntimeError(msg)
-        assert isinstance(caught.value.__context__, RuntimeError)
-        assert str(caught.value.__context__) == msg
+        assert not hasattr(caught.value, "__notes__")
+        assert stalls.calls[-1].line == "DELETE /v2/agent-sessions/ses_1"
 
 
-SIGNUP_STARTED = {
-    "id": "sgn_1",
+REQUEST_STARTED = {
+    "id": "asr_1",
     "userCode": "BCDF-GHJK",
     "verificationUrl": "https://app.test/connect",
     "pollToken": "_".join(["oc", "poll", "canceltest0123456789"]),
@@ -258,34 +260,34 @@ class QuickClock(FakeClock):
         await super().sleep(ms)
 
 
-class TestCancellingASignUpWait:
+class TestCancellingASessionRequestsWait:
     async def test_stops_at_once_during_the_wait_between_polls(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        calls = record(monkeypatch, lambda _: json_answer(201, SIGNUP_STARTED))
-        signup = await AsyncOneCLI.sign_up(url=URL)
+        calls = record(monkeypatch, lambda _: json_answer(201, REQUEST_STARTED))
+        request = await AsyncOneCLI.request_session(url=URL)
         began = time.monotonic()
         with anyio.move_on_after(0.05) as scope:
-            await signup.wait()
+            await request.wait()
         assert scope.cancelled_caught
         # The first poll waits the interval, 5 seconds.
         assert time.monotonic() - began < 2
-        assert [call.path for call in calls] == ["/v2/agent-signups"]
+        assert [call.path for call in calls] == ["/v2/agent-session-requests"]
 
     async def test_stops_during_a_poll_and_can_wait_again(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(onecli._async._io, "REAL_CLOCK", QuickClock())
-        collected = {**CREATED, "runtime": "linux", "provider": None, "kind": None}
-        stalls = Stalls(json_answer(201, SIGNUP_STARTED), None, json_answer(200, collected))
+        collected = {**STARTED, "runtime": "linux", "provider": None, "kind": None}
+        stalls = Stalls(json_answer(201, REQUEST_STARTED), None, json_answer(200, collected))
         client = httpx2.AsyncClient(transport=stalls)
-        signup = await AsyncOneCLI.sign_up(url=URL, http_client=client)
-        assert await stopped_once_started(stalls.started, signup.wait)
-        agent = await signup.wait()
-        assert isinstance(agent, SandboxAgent)
+        request = await AsyncOneCLI.request_session(url=URL, http_client=client)
+        assert await stopped_once_started(stalls.started, request.wait)
+        session = await request.wait()
+        assert isinstance(session, AsyncAgentSession)
         assert [call.path for call in stalls.calls] == [
-            "/v2/agent-signups",
-            "/v2/agent-signups/sgn_1/token",
-            "/v2/agent-signups/sgn_1/token",
+            "/v2/agent-session-requests",
+            "/v2/agent-session-requests/asr_1/token",
+            "/v2/agent-session-requests/asr_1/token",
         ]
         await client.aclose()

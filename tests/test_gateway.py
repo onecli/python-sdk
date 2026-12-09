@@ -7,78 +7,128 @@ ordinary provider error must not be mistaken for a gateway error.
 
 from __future__ import annotations
 
+import os
+import re
 import typing
+from pathlib import Path
 
 import pytest
 
 from onecli.gateway import (
-    CONNECTION_ID_HEADER,
-    CONNECTIONS_HEADER,
     GATEWAY_ERROR_CODES,
+    SERVICE_ID_HEADER,
+    SERVICES_HEADER,
     GatewayError,
+    PermissionNeverError,
+    PermissionNotSetError,
     parse_gateway_error,
 )
 
-CHOICE = {"id": "conn_1", "label": "Work", "provider": "gmail", "display_name": "Gmail"}
+CHOICE = {"id": "svc_1", "label": "Work", "provider": "gmail", "display_name": "Gmail"}
 # Bodies with the fields the gateway's response.rs writes (dashboard
-# https://app.onecli.sh, workspace ws1, agent ag-1).
+# https://app.onecli.sh, vault vlt_1, session ses_1).
 DASH = "https://app.onecli.sh"
 
 
 class TestParseGatewayError:
-    def test_narrows_multiple_connections_and_keeps_the_retry_fields(self) -> None:
+    def test_narrows_multiple_services_and_keeps_the_retry_fields(self) -> None:
         body = {
-            "error": "multiple_connections",
+            "error": "multiple_services",
             "message": "Multiple Google Mail accounts are connected.",
-            "connections": [CHOICE],
-            "header": "x-onecli-connection-id",
-            "example": "x-onecli-connection-id: conn_1",
+            "services": [CHOICE],
+            "header": "x-onecli-service-id",
+            "example": "x-onecli-service-id: svc_1",
         }
         parsed = parse_gateway_error(body)
         assert parsed is not None
-        assert parsed["error"] == "multiple_connections"
-        if parsed["error"] == "multiple_connections":
-            assert parsed["connections"][0]["id"] == "conn_1"
-            assert parsed["header"] == CONNECTION_ID_HEADER
+        assert parsed["error"] == "multiple_services"
+        if parsed["error"] == "multiple_services":
+            assert parsed["services"][0]["id"] == "svc_1"
+            assert parsed["header"] == SERVICE_ID_HEADER
 
-    def test_narrows_multiple_providers_the_same_way(self) -> None:
+    def test_the_old_codes_are_no_longer_gateway_errors(self) -> None:
+        for code in (
+            "multiple_connections",
+            "multiple_providers",
+            "connection_not_found",
+            "connection_host_mismatch",
+            "connection_needs_reconnect",
+            "access_restricted",
+            "credential_not_found",
+            "app_not_connected",
+        ):
+            assert parse_gateway_error({"error": code, "message": "x"}) is None
+
+    def test_narrows_service_not_found_with_no_example_field(self) -> None:
         parsed = parse_gateway_error(
             {
-                "error": "multiple_providers",
-                "message": "Accounts from more than one app match this request.",
-                "connections": [CHOICE],
-                "header": "x-onecli-connection-id",
-                "example": "x-onecli-connection-id: conn_1",
+                "error": "service_not_found",
+                "message": "Service 'svc_9' is not in this agent session, or has been removed.",
+                "services": [CHOICE],
+                "header": "x-onecli-service-id",
             }
         )
         assert parsed is not None
-        assert parsed["error"] == "multiple_providers"
+        assert parsed["error"] == "service_not_found"
 
-    def test_narrows_connection_not_found_with_no_example_field(self) -> None:
+    def test_narrows_not_in_session_with_the_service_and_the_line_to_run(self) -> None:
         parsed = parse_gateway_error(
             {
-                "error": "connection_not_found",
-                "message": "No available connection matches that id.",
-                "connections": [CHOICE],
-                "header": "x-onecli-connection-id",
-            }
-        )
-        assert parsed is not None
-        assert parsed["error"] == "connection_not_found"
-
-    def test_narrows_access_restricted_with_its_manage_url(self) -> None:
-        parsed = parse_gateway_error(
-            {
-                "error": "access_restricted",
-                "message": "This agent has no grant for the Gmail connection.",
+                "error": "not_in_session",
+                "message": "The vault has a Gmail service, but this agent session "
+                "does not include it.",
                 "provider": "gmail",
-                "manage_url": "https://app.onecli.sh/connections/apps/gmail",
+                "service_id": "svc_1",
+                "request_command": "onecli request svc_1",
+                "manage_url": f"{DASH}/v/vlt_1?session=ses_1",
             }
         )
         assert parsed is not None
-        assert parsed["error"] == "access_restricted"
-        if parsed["error"] == "access_restricted":
-            assert "/connections/apps/gmail" in parsed["manage_url"]
+        assert parsed["error"] == "not_in_session"
+        if parsed["error"] == "not_in_session":
+            assert parsed["service_id"] == "svc_1"
+            assert parsed["request_command"] == "onecli request svc_1"
+            assert parsed["manage_url"].endswith("?session=ses_1")
+
+    def test_narrows_permission_not_set_with_the_page_where_it_is_set(self) -> None:
+        manage = f"{DASH}/v/vlt_1?service=svc_1"
+        parsed = parse_gateway_error(
+            {
+                "error": "permission_not_set",
+                "message": "Gmail is in this agent session, but what agents may do with it "
+                f"is not set. Ask your person to set it: {manage}",
+                "provider": "gmail",
+                "service_id": "svc_1",
+                "manage_url": manage,
+            }
+        )
+        assert parsed is not None
+        assert parsed["error"] == "permission_not_set"
+        if parsed["error"] == "permission_not_set":
+            assert (parsed["service_id"], parsed["manage_url"]) == ("svc_1", manage)
+
+    def test_narrows_permission_never_which_is_not_a_block(self) -> None:
+        manage = f"{DASH}/v/vlt_1?service=svc_1"
+        body = {
+            "error": "permission_never",
+            "message": "Gmail is in this agent session, but this vault is set to never "
+            "give it to agents, so the call went out without it. Only your person can "
+            f"change that: {manage}",
+            "provider": "gmail",
+            "service_id": "svc_1",
+            "manage_url": manage,
+        }
+        parsed = parse_gateway_error(body)
+        assert parsed is not None
+        assert parsed["error"] == "permission_never"
+        if parsed["error"] == "permission_never":
+            assert (parsed["service_id"], parsed["manage_url"]) == ("svc_1", manage)
+        assert dict(parsed) == body
+
+    def test_the_two_withheld_codes_have_the_same_five_fields(self) -> None:
+        fields = {"error", "message", "provider", "service_id", "manage_url"}
+        assert set(typing.get_type_hints(PermissionNotSetError)) == fields
+        assert set(typing.get_type_hints(PermissionNeverError)) == fields
 
     def test_narrows_both_policy_blocks(self) -> None:
         named = parse_gateway_error(
@@ -88,7 +138,7 @@ class TestParseGatewayError:
                 "rule_name": "No deletes",
                 "method": "DELETE",
                 "path": "/gmail/v1/users/me/messages/abc",
-                "dashboard_url": "https://app.onecli.sh/agents",
+                "dashboard_url": "https://app.onecli.sh/v/vlt_1?session=ses_1",
             }
         )
         assert named is not None
@@ -100,24 +150,41 @@ class TestParseGatewayError:
                 "method": "POST",
                 "host": "api.stripe.com",
                 "path": "/v1/charges",
-                "dashboard_url": "https://app.onecli.sh/agents",
+                "dashboard_url": "https://app.onecli.sh/v/vlt_1?session=ses_1",
             }
         )
         assert unnamed is not None
         assert unnamed["error"] == "blocked_by_default_policy"
 
-    def test_narrows_credential_not_found(self) -> None:
-        parsed = parse_gateway_error(
+    def test_narrows_no_service_for_an_app_and_for_any_other_host(self) -> None:
+        app = parse_gateway_error(
             {
-                "error": "credential_not_found",
-                "message": "No credential exists for this host.",
-                "hostname": "api.stripe.com",
-                "path": "/v1/charges",
-                "secret_url": "https://app.onecli.sh/secrets/new?hostname=api.stripe.com",
+                "error": "no_service",
+                "message": "Gmail is not in this agent session's vault.",
+                "provider": "gmail",
+                "hostname": "gmail.googleapis.com",
+                "request_command": "onecli request gmail",
+                "connect_url": f"{DASH}/v/vlt_1?add=gmail",
             }
         )
-        assert parsed is not None
-        assert parsed["error"] == "credential_not_found"
+        host = parse_gateway_error(
+            {
+                "error": "no_service",
+                "message": "Nothing in this agent session's vault serves api.stripe.com.",
+                "hostname": "api.stripe.com",
+                "path": "/v1/charges",
+                "request_command": "onecli request api.stripe.com",
+                "secret_url": f"{DASH}/v/vlt_1?add=api%2Estripe%2Ecom",
+            }
+        )
+        assert app is not None
+        assert host is not None
+        assert app["error"] == "no_service"
+        if app["error"] == "no_service" and host["error"] == "no_service":
+            assert app["request_command"] == "onecli request gmail"
+            assert "secret_url" not in app
+            assert host["request_command"] == "onecli request api.stripe.com"
+            assert "provider" not in host
 
     def test_rejects_the_management_api_error_envelope(self) -> None:
         envelope = {"error": {"message": "Agent not found", "type": "invalid_request_error"}}
@@ -143,8 +210,8 @@ class TestParseGatewayError:
         assert parse_gateway_error(body) is None
 
     def test_exports_the_two_protocol_header_names(self) -> None:
-        assert CONNECTION_ID_HEADER == "x-onecli-connection-id"
-        assert CONNECTIONS_HEADER == "x-onecli-connections"
+        assert SERVICE_ID_HEADER == "x-onecli-service-id"
+        assert SERVICES_HEADER == "x-onecli-services"
 
     def test_returns_the_body_itself(self) -> None:
         body = {"error": "bad_gateway", "message": "OneCLI gateway internal error.", "extra": 1}
@@ -153,32 +220,20 @@ class TestParseGatewayError:
 
 REST: list[dict[str, object]] = [
     {
-        "error": "connection_host_mismatch",
-        "message": "Your Salesforce connection is bound to acme.my.salesforce.com, "
+        "error": "service_host_mismatch",
+        "message": "Your Salesforce service is bound to acme.my.salesforce.com, "
         "but this request went to login.salesforce.com.",
         "requested_host": "login.salesforce.com",
         "provider": "salesforce",
-        "connections": [{**CHOICE, "host": "acme.my.salesforce.com"}],
-        "header": "x-onecli-connection-id",
+        "services": [{**CHOICE, "host": "acme.my.salesforce.com"}],
+        "header": "x-onecli-service-id",
     },
     {
-        "error": "connection_needs_reconnect",
-        "message": "The Gmail connection (Work) has expired and must be reconnected.",
+        "error": "service_needs_reconnect",
+        "message": "The Gmail service (Work) has expired and must be reconnected.",
         "provider": "gmail",
-        "connection_id": "conn_1",
-        "connect_url": f"{DASH}/w/ws1/connections/apps/gmail?reconnect=conn_1",
-    },
-    {
-        "error": "app_not_connected",
-        "message": "Gmail is not connected in OneCLI.",
-        "provider": "gmail",
-        "connect_url": f"{DASH}/w/ws1/connections?connect=gmail",
-    },
-    {
-        "error": "app_not_connected",
-        "message": "No app is connected for this API on api.example.com.",
-        "hostname": "api.example.com",
-        "connect_url": f"{DASH}/w/ws1/connections?request=api%2Eexample%2Ecom",
+        "service_id": "svc_1",
+        "connect_url": f"{DASH}/v/vlt_1?reconnect=svc_1",
     },
     {
         "error": "github_org_access_required",
@@ -186,7 +241,7 @@ REST: list[dict[str, object]] = [
         "provider": "github",
         "org": "acme",
         "reason": "approval_required",
-        "connect_url": f"{DASH}/w/ws1/connections/apps/github",
+        "connect_url": f"{DASH}/v/vlt_1?add=github&org_access=acme",
     },
     {
         "error": "cleartext_refused",
@@ -246,6 +301,11 @@ REST: list[dict[str, object]] = [
         "message": "OneCLI gateway failed to resolve rules for this request.",
     },
     {"error": "bad_gateway", "message": "OneCLI gateway internal error."},
+    {
+        "error": "commit_trailer_failed",
+        "message": "OneCLI could not read this commit's body to add the agent's trailer, "
+        "so the request was not sent. Bodies over 10 MB are not supported.",
+    },
     {"error": "invalid_proxy_target", "message": "The proxy target must be a plain host[:port]."},
     {
         "error": "proxy_not_served",
@@ -253,20 +313,52 @@ REST: list[dict[str, object]] = [
     },
     {
         "error": "use_tls",
-        "message": "This gateway takes agent credentials over TLS only. "
+        "message": "This gateway takes agent session tokens over TLS only. "
         "Use the https:// proxy URL.",
     },
     {
         "error": "unauthenticated",
-        "message": "Send the agent credential as Authorization: Bearer oc_agent_...",
+        "message": "Send the agent session's token as Authorization: Bearer oc_agent_...",
     },
     {"error": "throttled", "message": "Too many refused proxy credentials from this address."},
+    {
+        "error": "approval_no_longer_valid",
+        "message": (
+            "This request was approved, but while it waited the agent session "
+            "lost the service it uses."
+        ),
+        "approval_id": "apr_1",
+    },
+    {
+        "error": "session_over",
+        "message": "This agent session has ended or run out. Nothing was sent.",
+    },
+    {
+        "error": "session_paused",
+        "message": "This agent session is paused: the person who started it cannot use its "
+        "vault now. Nothing was sent. It works again when they can. Tell your person.",
+    },
+    {
+        "error": "credits_exhausted",
+        "message": "This organization has used its 5,000 credits for this month, so OneCLI sent "
+        "nothing. Credits refill on 2027-01-01. Tell your person: they can upgrade at "
+        f"{DASH}/org/org_1/billing",
+        "limit": 5000,
+        "refills_on": "2027-01-01",
+        "upgrade_url": f"{DASH}/org/org_1/billing",
+    },
+    # The two below come with words only from a gateway built without the hosted part.
+    {"error": "app_unavailable", "message": 'The "github" app is not available to this vault.'},
+    {
+        "error": "resource_access_denied",
+        "message": "This request is outside the agent session's scope.",
+    },
 ]
 
 
 class TestTheRestOfTheGatewaysCodes:
     def test_narrows_credential_unavailable(self) -> None:
-        manage = f"{DASH}/w/ws1/agents/ag-1/models"
+        manage = f"{DASH}/v/vlt_1?service=svc_1"
         parsed = parse_gateway_error(
             {
                 "error": "credential_unavailable",
@@ -274,6 +366,7 @@ class TestTheRestOfTheGatewaysCodes:
                 "value could not be read, so the request was sent without it. "
                 f"Ask the user to re-enter the key: {manage}",
                 "provider": "api.example.com",
+                "service_id": "svc_1",
                 "manage_url": manage,
             }
         )
@@ -281,6 +374,7 @@ class TestTheRestOfTheGatewaysCodes:
         assert parsed["error"] == "credential_unavailable"
         if parsed["error"] == "credential_unavailable":
             assert parsed["manage_url"] == manage
+            assert parsed["service_id"] == "svc_1"
             assert parsed["provider"] == "api.example.com"
 
     @pytest.mark.parametrize("body", REST, ids=[str(body["error"]) for body in REST])
@@ -305,6 +399,83 @@ class TestTheRestOfTheGatewaysCodes:
             assert parsed["approval_id"] == "apr_2"
 
 
+GATEWAY_SRC = os.environ.get("ONECLI_GATEWAY_SRC", "")
+# Codes only the hosted gateway answers: its source is not in a public checkout.
+HOSTED_ONLY = ["credits_exhausted"]
+
+
+@pytest.mark.skipif(not GATEWAY_SRC, reason="set ONECLI_GATEWAY_SRC to the proxy crate's src")
+def test_the_codes_are_the_ones_the_gateways_source_answers() -> None:
+    # The gateway lives in another repository, so this runs only when
+    # ONECLI_GATEWAY_SRC names apps/gateway/crates/proxy/src. As node-sdk's.
+    folder = Path(GATEWAY_SRC)
+    written = re.findall(r'"error": "([a-z_]+)"', (folder / "response.rs").read_text("utf-8"))
+    named = [
+        code
+        for file in folder.glob("*.rs")
+        for code in re.findall(
+            r'pub const ERROR_[A-Z_]*: &str = "([a-z_]+)"', file.read_text("utf-8")
+        )
+    ]
+    # The refusals every build can answer. A missing file fails: it does not skip.
+    hooks = folder / ".." / ".." / "context" / "src" / "hooks.rs"
+    refused = re.findall(r'forbidden\(\s*"([a-z_]+)"', hooks.read_text("utf-8"))
+    assert sorted(refused) == ["app_unavailable", "resource_access_denied"]
+    # The hosted part's own answers, when this checkout has it.
+    hosted = folder / "../../../private/crates/gateway-private/src/response.rs"
+    expected = set(GATEWAY_ERROR_CODES)
+    if hosted.is_file():
+        written += re.findall(r'"error": "([a-z_]+)"', hosted.read_text("utf-8"))
+    else:
+        expected -= set(HOSTED_ONLY)
+    assert sorted({*written, *named, *refused}) == sorted(expected)
+
+
+def test_every_hosted_only_code_is_a_code_of_the_sdk() -> None:
+    assert [code for code in HOSTED_ONLY if code not in GATEWAY_ERROR_CODES] == []
+
+
+def test_narrows_the_three_refusals_of_an_organization() -> None:
+    spent = parse_gateway_error(REST[-3])
+    assert spent is not None
+    assert spent["error"] == "credits_exhausted"
+    if spent["error"] == "credits_exhausted":
+        assert (spent["limit"], spent["refills_on"]) == (5000, "2027-01-01")
+        assert spent["upgrade_url"] == f"{DASH}/org/org_1/billing"
+    app = parse_gateway_error(
+        {
+            "error": "app_unavailable",
+            "message": "blocked",
+            "provider": "github",
+            "method": "GET",
+            "host": "api.github.com",
+            "path": "/user",
+        }
+    )
+    assert app is not None
+    assert app["error"] == "app_unavailable"
+    if app["error"] == "app_unavailable":
+        assert (app.get("provider"), app.get("method")) == ("github", "GET")
+        assert (app.get("host"), app.get("path")) == ("api.github.com", "/user")
+    outside = parse_gateway_error(
+        {
+            "error": "resource_access_denied",
+            "message": "outside",
+            "allowed": ["/Reports"],
+            "detail": "path outside the allowed folders",
+        }
+    )
+    assert outside is not None
+    assert outside["error"] == "resource_access_denied"
+    if outside["error"] == "resource_access_denied":
+        assert outside.get("allowed") == ["/Reports"]
+        assert outside.get("detail") == "path outside the allowed folders"
+    # The words-only form of the last two, from a gateway without the hosted part.
+    bare = parse_gateway_error(REST[-1])
+    assert bare is not None
+    assert "allowed" not in bare
+
+
 def test_every_code_is_one_body_type_and_every_body_type_one_code() -> None:
     codes: list[str] = []
     for member in typing.get_args(GatewayError):
@@ -312,8 +483,8 @@ def test_every_code_is_one_body_type_and_every_body_type_one_code() -> None:
         codes.append(code)
     assert len(codes) == len(set(codes))
     assert set(codes) == GATEWAY_ERROR_CODES
-    tested = {"multiple_connections", "multiple_providers", "connection_not_found"}
-    tested |= {"access_restricted", "blocked_by_policy", "blocked_by_default_policy"}
-    tested |= {"credential_not_found", "credential_unavailable"}
+    tested = {"multiple_services", "service_not_found", "not_in_session", "no_service"}
+    tested |= {"permission_not_set", "permission_never"}
+    tested |= {"blocked_by_policy", "blocked_by_default_policy", "credential_unavailable"}
     tested |= {str(body["error"]) for body in REST}
     assert tested == GATEWAY_ERROR_CODES

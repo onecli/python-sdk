@@ -1,4 +1,4 @@
-"""What a sandbox needs to send its calls through the gateway as one agent.
+"""What a sandbox needs to send its calls through the gateway as one agent session.
 
 The environment, the one setup command, the hosts to allow, and the address
 form: pure functions of the server's answer.
@@ -22,22 +22,24 @@ from typing import Final, Literal, cast
 
 from onecli._errors import OneCLIError
 from onecli._js import js_trim
+from onecli._tokens import TOKEN_CHARS, TOKEN_PREFIXES
 from onecli._url import HttpUrl, parse_http_url
+from onecli._wire import Secret
 
 __all__ = [
-    "DEFAULT_AGENT_HOME",
+    "DEFAULT_HOME",
     "SETUP_COMMAND",
     "allow_hosts_for",
-    "build_agent_env",
+    "build_session_env",
     "check_home",
     "gateway_base_url",
 ]
 
-DEFAULT_AGENT_HOME: Final = "/tmp/onecli"  # noqa: S108 - a folder in the sandbox, not here
+DEFAULT_HOME: Final = "/tmp/onecli"  # noqa: S108 - a folder in the sandbox, not here
 """Where the setup command puts its files in the sandbox, unless ``home`` says otherwise."""
 
 # The connect script's own rules for the same values.
-_CREDENTIAL_RE: Final = re.compile(r"oc_agent_[A-Za-z0-9_]+")
+_TOKEN_RE: Final = re.compile(re.escape(TOKEN_PREFIXES["session"]) + f"[{TOKEN_CHARS}]+")
 _ID_RE: Final = re.compile(r"[A-Za-z0-9_-]+")
 _ADDRESS_RE: Final = re.compile(r"[A-Za-z0-9.-]+:[0-9]{1,5}")
 # The API's address: http or https, a plain host name or an IPv6 address in brackets, a plain path.
@@ -52,14 +54,14 @@ _PORT_MAX: Final = 65535
 SETUP_COMMAND: Final = (
     "s=$(env -u CURL_CA_BUNDLE -u SSL_CERT_FILE curl --noproxy '*' -fsSL "
     '"$ONECLI_API_HOST/v1/install/connect")'
-    ' && printf %s "$s" | sh -s -- --credential "$ONECLI_AGENT_CREDENTIAL"'
+    ' && printf %s "$s" | sh'
 )
 """The one line to run once in the sandbox, in a shell.
 
-It fetches the connect script from the API and runs it with the credential
-that is already in the environment, so the line itself holds no secret. The
-script writes the two certificate files the environment points at. Running it
-again is safe.
+It fetches the connect script from the API and runs it with no argument. The
+script reads the session's token from ``ONECLI_AGENT_TOKEN``, which is already
+in the environment, so the line itself holds no secret. It writes the two
+certificate files the environment points at. Running it again is safe.
 
 The fetch must not go through the gateway and must not use the certificate
 files, which do not exist yet. The script is read whole before it runs, so a
@@ -147,47 +149,49 @@ def _no_proxy_for(api: HttpUrl, gateway: _Gateway) -> str:
     return ",".join(hosts)
 
 
-def build_agent_env(
+def build_session_env(
     *,
-    credential: object,
-    agent_id: object,
+    token: object,
+    session_id: object,
     vault_id: object,
     gateway: object,
     api_url: object,
     home: object,
 ) -> dict[str, str]:
-    """The environment for the sandbox. It holds the agent's credential.
+    """The environment for the sandbox. It holds the session's token.
 
     ``gateway`` is the server's answer; ``api_url`` is the API's address as the
     sandbox reaches it; ``home`` is the folder in the sandbox for the
     certificate files. Every value is checked first.
     """
-    if not isinstance(credential, str) or not _CREDENTIAL_RE.fullmatch(credential):
-        msg = "The server's answer had no agent credential that is safe to use."
+    # The token stays in its Secret until the last line: a traceback can show
+    # a frame's values, and every check here can raise.
+    if not isinstance(token, Secret) or not _TOKEN_RE.fullmatch(token.reveal()):
+        msg = "The server's answer had no agent session token that is safe to use."
         raise OneCLIError(msg)
     if not (
-        isinstance(agent_id, str)
+        isinstance(session_id, str)
         and isinstance(vault_id, str)
-        and _ID_RE.fullmatch(agent_id)
+        and _ID_RE.fullmatch(session_id)
         and _ID_RE.fullmatch(vault_id)
     ):
-        msg = "The server's agent id or vault id is not safe to use."
+        msg = "The server's agent session id or vault id is not safe to use."
         raise OneCLIError(msg)
     checked = _check_gateway(gateway)
     api = _check_api_url(api_url)
     folder = check_home(home)
 
-    proxy = f"{checked.scheme}://x:{credential}@{checked.address}"
     no_proxy = _no_proxy_for(api, checked)
     # The gateway's certificate alone, for a setting that ADDS to a trust store.
     ca_file = f"{folder}/gateway-ca.pem"
     # The system's roots and the gateway's certificate, for a setting that REPLACES one.
     bundle_file = f"{folder}/ca-bundle.pem"
 
+    proxy = f"{checked.scheme}://x:{token.reveal()}@{checked.address}"
     return {
-        "ONECLI_AGENT_ID": agent_id,
+        "ONECLI_AGENT_SESSION_ID": session_id,
         "ONECLI_VAULT_ID": vault_id,
-        "ONECLI_AGENT_CREDENTIAL": credential,
+        "ONECLI_AGENT_TOKEN": token.reveal(),
         "ONECLI_API_HOST": api.raw,
         "ONECLI_HOME": folder,
         # The script adds one line to a shell profile. A sandbox whose
@@ -223,8 +227,8 @@ def allow_hosts_for(api_url: object, gateway: object) -> list[str]:
 def gateway_base_url(gateway: object, host: object) -> str:
     """The address form of one API's host: a base URL on the gateway.
 
-    For a client that cannot use a proxy. The client must send the agent's
-    credential as ``Authorization: Bearer``.
+    For a client that cannot use a proxy. The client must send the session's
+    token as ``Authorization: Bearer``.
     """
     upstream = js_trim(host).lower() if isinstance(host, str) else ""
     match = _UPSTREAM_RE.fullmatch(upstream)

@@ -13,13 +13,15 @@ hand. Before the generator runs, this script prepares the description:
   a value the server would take.
 - `additionalProperties: false` is taken out: a field the SDK does not know is
   kept, never refused.
+- A schema in RENAMES gets another name: where the SDK's own class has the
+  spec's, and where node-sdk has a shorter one.
 - Objects written inline in a union are given the names in NAMES, so the
   public types have stable, readable names. A new inline object in a union
   stops this script until it is named here.
 
 After the generator runs, every enum of two or more values is read open (a
 value a newer server adds is kept, not refused) and the fields in SECRETS are
-left out of repr.
+left out of repr and of a model dump.
 """
 
 from __future__ import annotations
@@ -69,18 +71,18 @@ LIMITS = frozenset(
 # name given above it. Two places may share a name only when their schemas are
 # the same.
 NAMES: dict[str, str] = {
-    "ItemCreate/oneOf/0": "ApiKeyCreate",
-    "ItemCreate/oneOf/1": "LlmKeyCreate",
-    "ItemCreate/oneOf/2": "AppItemCreate",
+    "ServiceCreate/oneOf/0": "ApiKeyCreate",
+    "ServiceCreate/oneOf/1": "LlmKeyCreate",
+    "ServiceCreate/oneOf/2": "AppServiceCreate",
     "ApiKeyCreate/properties/injectionConfig/anyOf/0": "HeaderInjection",
     "ApiKeyCreate/properties/injectionConfig/anyOf/1": "QueryParamInjection",
     "ApiKeyCreate/properties/injectionConfig/anyOf/2": "PathTemplateInjection",
     "ApiKeyCreate/properties/injectionConfig/anyOf/3": "PathRegexInjection",
-    "ItemUpdate/anyOf/0": "ItemRename",
-    "ItemUpdate/anyOf/1": "ItemMove",
-    "ItemUpdate/anyOf/2": "ItemPlainHttp",
-    "ItemUpdate/anyOf/3": "ItemOnOff",
-    "ItemPermissionsWrite/properties/tools/items": "ToolPermissionWrite",
+    "ServiceUpdate/anyOf/0": "ServiceRename",
+    "ServiceUpdate/anyOf/1": "ServiceMove",
+    "ServiceUpdate/anyOf/2": "ServicePlainHttp",
+    "ServiceUpdate/anyOf/3": "ServiceOnOff",
+    "ServicePermissionsWrite/properties/tools/items": "ToolPermissionWrite",
     "OrgRule/properties/targets/items/anyOf/0": "OrgRuleAppTarget",
     "OrgRule/properties/targets/items/anyOf/1": "OrgRuleConnectionTarget",
     "OrgRule/properties/targets/items/anyOf/2": "OrgRuleSecretTarget",
@@ -100,17 +102,33 @@ NAMES: dict[str, str] = {
     "OrgRuleIdentityWrite/oneOf/1": "GroupRuleIdentity",
     "OrgRuleIdentityWrite/oneOf/2": "VaultRuleIdentity",
     "Me/properties/user": "MeAccount",
+    "AgentSessionDetails/properties/vault": "AgentSessionVault",
+    "AgentSessionSummary/properties/vault": "AgentSessionVault",
+    "StartedAgentSession/properties/vault": "AgentSessionVault",
+    "CollectedAgentSessionRequest/properties/vault": "AgentSessionVault",
 }
 
-# Fields that hold a secret the server shows once. They never show in repr().
+# Schemas that get another name here, by their name in the spec. The SDK's own
+# class AgentSession (a started session with its token) has the spec's name,
+# so the plain answer of a read is AgentSessionDetails, as in node-sdk.
+RENAMES: dict[str, str] = {
+    "AgentSession": "AgentSessionDetails",
+    # Short names for what the session's own part answers, as in node-sdk.
+    "AgentSessionCheck": "SessionCheck",
+    "AgentSessionCheckRequest": "SessionCheckRequest",
+    "AgentSessionCheckUnknown": "SessionCheckUnknown",
+    "AgentSessionGateway": "SessionGateway",
+    "AgentSessionOwnService": "OwnService",
+}
+
+# Fields that hold a secret the server shows once. They never show in repr()
+# and are left out of model_dump() and model_dump_json(): read the attribute.
 # A model that only inherits such a field from another one here is fine too.
 SECRETS: dict[str, tuple[str, ...]] = {
-    "CollectedAgentSignup": ("credential",),
-    "CreatedAgent": ("credential",),
-    "CreatedConnectToken": ("connect_token",),
+    "CollectedAgentSessionRequest": ("token",),
     "CreatedKey": ("key",),
-    "CreatedOneUseConnectToken": ("connect_token",),
-    "StartedAgentSignup": ("poll_token",),
+    "StartedAgentSession": ("token",),
+    "StartedAgentSessionRequest": ("poll_token",),
 }
 
 # Every model's fields are resolved at import, so code that reads model_fields
@@ -189,7 +207,7 @@ def _strip(node: Any, *, in_properties: bool = False) -> Any:
 
 
 def _at(schemas: dict[str, Any], place: str) -> tuple[Any, str | int, Any]:
-    """The parent, the key and the node at a place like `Item/properties/x/anyOf/0`."""
+    """The parent, the key and the node at a place like `Service/properties/x/anyOf/0`."""
     parts: list[str | int] = [int(p) if p.isdigit() else p for p in place.split("/")]
     parent: Any = schemas
     for part in parts[:-1]:
@@ -253,9 +271,38 @@ def _unnamed_union_objects(node: Any, place: str = "") -> list[str]:
     return found
 
 
+def _rename(node: Any) -> Any:
+    """Point every reference to a schema in RENAMES at its new name."""
+    items = _list(node)
+    if items is not None:
+        return [_rename(item) for item in items]
+    fields = _dict(node)
+    if fields is None:
+        return node
+    out: dict[str, Any] = {}
+    for key, value in fields.items():
+        if key == "$ref" and isinstance(value, str):
+            name = value.removeprefix("#/components/schemas/")
+            out[key] = f"#/components/schemas/{RENAMES.get(name, name)}"
+        else:
+            out[key] = _rename(value)
+    return out
+
+
+def _rename_schemas(schemas: dict[str, Any]) -> dict[str, Any]:
+    for old, new in RENAMES.items():
+        if old not in schemas:
+            msg = f"RENAMES has {old}, which the spec no longer has."
+            raise GenError(msg)
+        if new in schemas:
+            msg = f"RENAMES would make {old} into {new}, but the spec has a {new} already."
+            raise GenError(msg)
+    return {RENAMES.get(name, name): _rename(schema) for name, schema in schemas.items()}
+
+
 def prepare(spec: dict[str, Any]) -> dict[str, Any]:
     """The description the generator reads: the schemas only, prepared."""
-    schemas = _strip(copy.deepcopy(spec["components"]["schemas"]))
+    schemas = _rename_schemas(_strip(copy.deepcopy(spec["components"]["schemas"])))
     _name_inline(schemas)
     left = _unnamed_union_objects(schemas)
     if left:
@@ -329,9 +376,9 @@ def _hide_secrets(code: str) -> str:
                 rf"^(    {field}: Annotated\[.*Field\()(.*)(\)\])$", flags=re.MULTILINE
             )
             if aliased.search(body):
-                body = aliased.sub(r"\1\2, repr=False\3", body, count=1)
+                body = aliased.sub(r"\1\2, repr=False, exclude=True\3", body, count=1)
             elif plain.search(body):
-                body = plain.sub(r"\1Annotated[\2, Field(repr=False)]", body, count=1)
+                body = plain.sub(r"\1Annotated[\2, Field(repr=False, exclude=True)]", body, count=1)
             elif field not in SECRETS.get(base, ()):
                 msg = f"SECRETS names {model}.{field}, which the generated code does not have."
                 raise GenError(msg)

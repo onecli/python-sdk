@@ -6,24 +6,31 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from onecli._js import JS_SPACE_CLASS
+from onecli._tokens import TOKEN_CHARS, TOKEN_FAMILY, TOKEN_PREFIXES
 
 if TYPE_CHECKING:
     from onecli.types import ApiErrorDetail
 
 __all__ = ["OneCLIApiError", "OneCLIError", "OneCLIRequestError", "redact"]
 
-# Every token family the server issues, and any user:password in a URL, is
-# replaced before a message is stored on an error. The families: managing key
-# `oc_key_`, agent credential `oc_agent_`, connect token `oc_connect_`, sign-up
-# poll token `oc_poll_`, directory-sync token `oc_scim_`, old keys `oc_` /
-# `oc_org_`, and old agent tokens `aoc_` / `oat_`. `oc_` covers the `oc_*_`
-# families. Six characters at least, so a hint like `oc_key_...` stays readable.
-_SECRET_RE = re.compile(r"(?<![A-Za-z0-9])(?:a?oc|oat)_[A-Za-z0-9_-]{6,}")
-# A scheme starts after a character that is not an ASCII letter, digit or
-# underscore, as JavaScript's \b sees it.
-_URL_USERINFO_RE = re.compile(
-    rf"((?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9+.-]*://)[^{JS_SPACE_CLASS}/@]*@"
+# Every token and key the server issues, and any user:password in a URL, is
+# replaced before a message is stored on an error. A token is TOKEN_FAMILY and
+# six or more characters: every prefix in TOKEN_PREFIXES and an older API key.
+# Hiding too much is the safe side. Two shapes are hidden, the same as in
+# node-sdk: a prefix of TOKEN_PREFIXES and one or more characters, and
+# TOKEN_FAMILY and six or more. A listed prefix with nothing after it is no
+# secret and stays, so a hint like `oc_agent_...` is readable.
+_PREFIXES = "(?:" + "|".join(map(re.escape, TOKEN_PREFIXES.values())) + ")"
+_CHAR = f"[{TOKEN_CHARS}]"
+_SECRET_RE = re.compile(
+    rf"(?<![A-Za-z0-9])(?:{_PREFIXES}{_CHAR}+"
+    rf"|(?!{_PREFIXES}(?!{_CHAR})){re.escape(TOKEN_FAMILY)}{_CHAR}{{6,}})"
 )
+# A user:password is what stands between `://` and the next `@`, whatever
+# stands before the `://`. No scheme is matched, the same as in node-sdk: a
+# scheme glued to another word (`see_postgres://`) or a very long one hides
+# its password too, and a long text is read once.
+_URL_USERINFO_RE = re.compile(rf"(://)[^{JS_SPACE_CLASS}/@]*@")
 
 
 def redact(text: str) -> str:
@@ -34,7 +41,7 @@ def redact(text: str) -> str:
 class OneCLIError(Exception):
     """Anything the SDK raises: a refused input, no answer, or a failed call.
 
-    The message never holds a key, a credential or a token.
+    The message never holds a key or a token.
     """
 
     message: str

@@ -164,7 +164,7 @@ import httpx2
 import onecli
 import onecli.gateway
 import onecli.types
-from onecli import MANAGING_PREFIX, AsyncOneCLI, OneCLI
+from onecli import TOKEN_PREFIXES, AsyncOneCLI, OneCLI
 
 version = sys.argv[1]
 package = pathlib.Path(onecli.__file__).parent
@@ -178,7 +178,7 @@ for module in (onecli, onecli.types, onecli.gateway):
     for public in module.__all__:
         getattr(module, public)
 
-key = MANAGING_PREFIX + "check" + "package"
+key = TOKEN_PREFIXES["managing"] + "check" + "package"
 health = {"status": "ok", "timestamp": "2026-01-01T00:00:00.000Z", "version": "check"}
 seen = []
 
@@ -217,31 +217,35 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 from onecli import (
-    AsyncConnectedAgent,
+    AgentSession,
+    AgentSessionRequest,
+    AsyncAgentSession,
     AsyncOneCLI,
-    ConnectedAgent,
     OneCLI,
-    OneCLIAgent,
+    OneCLIAgentSession,
     OneCLIApiError,
     OneCLIError,
     ResponseInfo,
+    SandboxSession,
 )
-from onecli.gateway import CONNECTION_ID_HEADER, GatewayError, parse_gateway_error
-from onecli.types import CreatedAgent, CreatedOneUseConnectToken, KeptAgent, Page, Vault
+from onecli.gateway import SERVICE_ID_HEADER, GatewayError, parse_gateway_error
+from onecli.types import AccessRequest, AgentSessionDetails, Page, Service, Vault
 
 
 def log(info: ResponseInfo) -> None:
     print(info.method, info.path, info.status, info.request_id, info.attempt, info.duration_ms)
 
 
-def run(key: str, credential: str) -> list[str]:
+def run(key: str, token: str) -> list[str]:
     with OneCLI(key=key, timeout=5.0, max_retries=2, on_response=log) as onecli:
         page: Page[Vault] = onecli.vaults.list(limit=1, timeout=2.5, max_retries=0)
         every: Iterator[Vault] = onecli.vaults.iterate(q="prod")
-        token: CreatedOneUseConnectToken = onecli.vaults.connect_tokens.create("v1")
-        me: OneCLIAgent = OneCLI.agent(credential=credential)
+        services: Page[Service] = onecli.services.list("v1")
+        me: OneCLIAgentSession = OneCLI.agent_session(token=token)
         with me:
             vault_id = me.status().vault.id
+            asked: AccessRequest = me.request(service="github", reason="to open a pull request")
+            answered: AccessRequest = me.wait_for_request(asked.id, timeout_seconds=60)
         try:
             onecli.health()
         except OneCLIApiError as error:
@@ -249,39 +253,49 @@ def run(key: str, credential: str) -> list[str]:
         except OneCLIError as error:
             return [error.message]
         names = [vault.name for vault in page.data] + [vault.id for vault in every]
-        return [*names, page.next_cursor or "", token.id, vault_id]
+        ids = [service.id for service in services.data]
+        return [*names, *ids, page.next_cursor or "", answered.status, vault_id]
 
 
 def sandbox(key: str) -> list[str]:
     with (
         OneCLI(key=key) as onecli,
-        onecli.agents.create(vault_name="Production", ttl_seconds=900) as agent,
+        onecli.agent_sessions.create(
+            vault_name="Production", services=["svc_1"], ttl_seconds=900
+        ) as session,
     ):
-        same: ConnectedAgent = agent
+        same: AgentSession = session
+        held: SandboxSession = session
         env: dict[str, str] = same.env
-        return [agent.setup_command, *agent.allow_hosts, agent.base_url("api.example.com"), str(len(env))]
+        hosts = held.allow_hosts
+        return [session.setup_command, *hosts, session.base_url("api.example.com"), str(len(env))]
 
 
-def held(key: str, credential: str) -> str:
+def manage(key: str) -> str:
     with OneCLI(key=key) as onecli:
-        answer = onecli.agents.create(vault_id="v1", held_credential=credential, replace=True)
-        if isinstance(answer, KeptAgent):
-            return answer.id
-        with answer:
-            return answer.vault_id
+        details: AgentSessionDetails = onecli.agent_sessions.extend("s1", ttl_seconds=3600)
+        onecli.agent_sessions.add_service(details.id, "svc_2")
+        for request in onecli.access_requests.iterate(vault=details.vault_id, status="pending"):
+            onecli.access_requests.allow(request.id)
+        onecli.agent_sessions.end(details.id)
+        return details.status
 
 
-def connect(token: str) -> str:
-    agent: CreatedAgent | KeptAgent = OneCLI.connect(token, name="ci", runtime="docker")
-    return agent.id
+def ask() -> str:
+    request: AgentSessionRequest = OneCLI.request_session(name="ci", runtime="docker")
+    session: AgentSession = request.wait()
+    session.end()
+    return session.id
 
 
 async def run_async(key: str) -> str:
     async with (
         AsyncOneCLI(key=key) as onecli,
-        await onecli.agents.create(vault_id="v1", no_expiry=True) as agent,
+        await onecli.agent_sessions.create(
+            vault_id="v1", services="all", no_expiry=True
+        ) as session,
     ):
-        same: AsyncConnectedAgent = agent
+        same: AsyncAgentSession = session
         rows = [vault.id async for vault in onecli.vaults.iterate()]
         return same.id + ",".join(rows)
 
@@ -290,8 +304,10 @@ def gateway(body: object) -> str | None:
     error: GatewayError | None = parse_gateway_error(body)
     if error is None:
         return None
-    if error["error"] == "multiple_connections":
-        return f"{CONNECTION_ID_HEADER}: {error['connections'][0]['id']}"
+    if error["error"] == "multiple_services":
+        return f"{SERVICE_ID_HEADER}: {error['services'][0]['id']}"
+    if error["error"] == "not_in_session":
+        return error["request_command"]
     return error["message"]
 EOF
 

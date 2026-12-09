@@ -1,6 +1,6 @@
 """What a sandbox needs, against node-sdk's own cases.
 
-The port of node-sdk's test/agent-env.test.ts. tests/fixtures/agent-env.json
+The port of node-sdk's test/session-env.test.ts. tests/fixtures/session-env.json
 is node-sdk's file, copied byte for byte
 (scripts/sync-fixtures.sh checks it): both SDKs must give the same
 environment and the same hosts for every case in it.
@@ -16,19 +16,20 @@ from typing import Any, TypedDict
 import pytest
 
 from onecli import OneCLIError
-from onecli._agent_env import (
-    DEFAULT_AGENT_HOME,
+from onecli._session_env import (
+    DEFAULT_HOME,
     SETUP_COMMAND,
     allow_hosts_for,
-    build_agent_env,
+    build_session_env,
     check_home,
     gateway_base_url,
 )
-from onecli.types import AgentGateway
+from onecli._wire import Secret
+from onecli.types import SessionGateway
 
 # Made from parts, so no key-shaped text is in this file.
-CRED = "_".join(["oc", "agent", "envtest0123456789_AbC"])
-PLACEHOLDER = "<credential>"
+TOKEN = "_".join(["oc", "agent", "envtest0123456789_AbC"])
+PLACEHOLDER = "<token>"
 
 
 class FixtureCase(TypedDict):
@@ -39,24 +40,29 @@ class FixtureCase(TypedDict):
 
 
 FIXTURE: list[FixtureCase] = json.loads(
-    (Path(__file__).parent / "fixtures" / "agent-env.json").read_text(encoding="utf-8")
+    (Path(__file__).parent / "fixtures" / "session-env.json").read_text(encoding="utf-8")
 )["cases"]
 
 HOSTED: dict[str, Any] = {
-    "credential": CRED,
-    "agent_id": "agt_0123",
+    "token": TOKEN,
+    "session_id": "ses_0123",
     "vault_id": "vlt_4567",
     "gateway": {"address": "gateway.onecli.sh:443", "scheme": "https"},
     "api_url": "https://api.onecli.sh",
-    "home": DEFAULT_AGENT_HOME,
+    "home": DEFAULT_HOME,
 }
+
+
+def _secret(token: object) -> object:
+    """A token the way the SDK hands it over: in a Secret. Anything else as it is."""
+    return Secret(token) if isinstance(token, str) else token
 
 
 def env_of(case: FixtureCase, **change: object) -> dict[str, str]:
     given = case["input"]
-    return build_agent_env(
-        credential=change.get("credential", CRED),
-        agent_id=given["agentId"],
+    return build_session_env(
+        token=_secret(change.get("token", TOKEN)),
+        session_id=given["sessionId"],
         vault_id=given["vaultId"],
         gateway=given["gateway"],
         api_url=given["apiUrl"],
@@ -65,7 +71,8 @@ def env_of(case: FixtureCase, **change: object) -> dict[str, str]:
 
 
 def hosted(**change: object) -> dict[str, str]:
-    return build_agent_env(**{**HOSTED, **change})
+    values = {**HOSTED, **change}
+    return build_session_env(**{**values, "token": _secret(values["token"])})
 
 
 class TestTheSandboxsEnvironment:
@@ -74,7 +81,7 @@ class TestTheSandboxsEnvironment:
 
     @pytest.mark.parametrize("case", FIXTURE, ids=[case["name"] for case in FIXTURE])
     def test_is_exactly_the_fixtures(self, case: FixtureCase) -> None:
-        expected = {name: value.replace(PLACEHOLDER, CRED) for name, value in case["env"].items()}
+        expected = {name: value.replace(PLACEHOLDER, TOKEN) for name, value in case["env"].items()}
         assert env_of(case) == expected
         # The same names in the same order, as the connect script writes them.
         assert list(env_of(case)) == list(case["env"])
@@ -84,7 +91,7 @@ class TestTheSandboxsEnvironment:
     @pytest.mark.parametrize("case", FIXTURE, ids=[case["name"] for case in FIXTURE])
     def test_takes_the_gateway_as_a_model_too(self, case: FixtureCase) -> None:
         given = case["input"]
-        model = AgentGateway.model_validate(given["gateway"])
+        model = SessionGateway.model_validate(given["gateway"])
         assert allow_hosts_for(given["apiUrl"], model) == case["allowHosts"]
         assert gateway_base_url(model, "api.example.com") == gateway_base_url(
             given["gateway"], "api.example.com"
@@ -97,14 +104,14 @@ class TestTheSandboxsEnvironment:
             for value in env.values():
                 assert re.fullmatch(r"[A-Za-z0-9_.:/@,\[\]-]+", value)
 
-    def test_carries_the_credential_in_the_proxy_settings_and_one_name_and_nowhere_else(
+    def test_carries_the_token_in_the_proxy_settings_and_one_name_and_nowhere_else(
         self,
     ) -> None:
-        holders = sorted(name for name, value in hosted().items() if CRED in value)
+        holders = sorted(name for name, value in hosted().items() if TOKEN in value)
         assert holders == [
             "HTTPS_PROXY",
             "HTTP_PROXY",
-            "ONECLI_AGENT_CREDENTIAL",
+            "ONECLI_AGENT_TOKEN",
             "http_proxy",
             "https_proxy",
         ]
@@ -122,47 +129,53 @@ class TestTheSandboxsEnvironment:
             for host in allow_hosts_for(given["apiUrl"], given["gateway"]):
                 if ":" not in host:
                     assert host in skipped
-            # Names only: a port or a credential here would be read as part of a host name.
+            # Names only: a port or a token here would be read as part of a host name.
             for entry in skipped:
                 assert re.fullmatch(r"[A-Za-z0-9.-]+", entry)
 
     @pytest.mark.parametrize(
         "change",
         [
-            {"credential": ""},
-            {"credential": "_".join(["oc", "key", "abc"])},
-            {"credential": f"{CRED};id"},
-            {"credential": f"{CRED} x"},
-            {"credential": f"{CRED}'"},
-            {"credential": f"{CRED}\nX=1"},
-            {"credential": f"{CRED}\n"},
-            {"credential": None},
-            {"agent_id": "agt 1"},
-            {"agent_id": "$(id)"},
-            {"agent_id": 7},
+            {"token": ""},
+            {"token": "_".join(["oc", "key", "abc"])},
+            {"token": f"{TOKEN};id"},
+            {"token": f"{TOKEN} x"},
+            {"token": f"{TOKEN}'"},
+            {"token": f"{TOKEN}\nX=1"},
+            {"token": f"{TOKEN}\n"},
+            {"token": None},
+            {"session_id": "agt 1"},
+            {"session_id": "$(id)"},
+            {"session_id": 7},
             {"vault_id": ""},
             {"vault_id": "v/1"},
             {"vault_id": "v1\n"},
         ],
         ids=[
-            "no credential",
+            "no token",
             "a managing key",
-            "a credential with a shell character",
-            "a credential with a space",
-            "a credential with a quote",
-            "a credential with a line break",
-            "a credential that ends in a line break",
-            "a credential that is not text",
-            "an agent id with a space",
-            "an agent id with a command",
-            "an agent id that is not text",
+            "a token with a shell character",
+            "a token with a space",
+            "a token with a quote",
+            "a token with a line break",
+            "a token that ends in a line break",
+            "a token that is not text",
+            "a session id with a space",
+            "a session id with a command",
+            "a session id that is not text",
             "an empty vault id",
             "a vault id with a slash",
             "a vault id that ends in a line break",
         ],
     )
     def test_refuses(self, change: dict[str, object]) -> None:
-        with pytest.raises(OneCLIError):
+        # The words are node-sdk's.
+        message = (
+            r"^The server's answer had no agent session token that is safe to use\.$"
+            if "token" in change
+            else r"^The server's agent session id or vault id is not safe to use\.$"
+        )
+        with pytest.raises(OneCLIError, match=message):
             hosted(**change)
 
     @pytest.mark.parametrize(
@@ -254,21 +267,21 @@ class TestTheSandboxsEnvironment:
         env = hosted(api_url="http://localhost:10254", gateway=gateway)
         assert env["NO_PROXY"] == "localhost,127.0.0.1"
 
-    def test_never_puts_the_credential_into_an_error(self) -> None:
+    def test_never_puts_the_token_into_an_error(self) -> None:
         tries = [
-            {"credential": f"{CRED};id"},
-            {"api_url": f"https://x:{CRED}@api.onecli.sh"},
-            {"home": f"/tmp/{CRED} x"},
+            {"token": f"{TOKEN};id"},
+            {"api_url": f"https://x:{TOKEN}@api.onecli.sh"},
+            {"home": f"/tmp/{TOKEN} x"},
         ]
         for change in tries:
             with pytest.raises(OneCLIError) as caught:
                 hosted(**change)
-            assert CRED not in str(caught.value)
+            assert TOKEN not in str(caught.value)
 
 
 class TestHome:
     def test_is_tmp_onecli_unless_the_caller_says_otherwise(self) -> None:
-        assert DEFAULT_AGENT_HOME == "/tmp/onecli"
+        assert DEFAULT_HOME == "/tmp/onecli"
 
     @pytest.mark.parametrize(
         ("home", "expected"),
@@ -320,13 +333,15 @@ class TestTheSetupCommand:
         assert SETUP_COMMAND == (
             "s=$(env -u CURL_CA_BUNDLE -u SSL_CERT_FILE curl --noproxy '*' -fsSL "
             '"$ONECLI_API_HOST/v1/install/connect")'
-            ' && printf %s "$s" | sh -s -- --credential "$ONECLI_AGENT_CREDENTIAL"'
+            ' && printf %s "$s" | sh'
         )
 
     def test_holds_no_secret_and_no_address(self) -> None:
         assert "oc_" not in SETUP_COMMAND
         assert "http" not in SETUP_COMMAND
-        assert '"$ONECLI_AGENT_CREDENTIAL"' in SETUP_COMMAND
+        # The script reads the token from the environment, never from its arguments.
+        assert "ONECLI_AGENT" not in SETUP_COMMAND
+        assert SETUP_COMMAND.endswith("| sh")
         assert '"$ONECLI_API_HOST/' in SETUP_COMMAND
 
     def test_is_one_line(self) -> None:
@@ -339,7 +354,7 @@ def test_the_hosts_a_sandbox_must_reach_are_host_names_only() -> None:
         for host in allow_hosts_for(given["apiUrl"], given["gateway"]):
             assert re.fullmatch(r"[A-Za-z0-9.:-]+", host)
             assert "//" not in host
-            assert CRED not in host
+            assert TOKEN not in host
 
 
 HTTPS = {"address": "gateway.onecli.sh:443", "scheme": "https"}

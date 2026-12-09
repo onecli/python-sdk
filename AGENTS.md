@@ -21,16 +21,17 @@ Python names. Read the Node code before changing behavior here.
 ```
 src/onecli/
   __init__.py          the public names (mirrors node-sdk's index.ts)
-  _async/              the clients, written by hand: _http, _resources, _client, _connected_agent, _io
+  _async/              the clients, written by hand: _http, _resources, _client, _agent_session, _session_request, _io
   _sync/               MADE from _async by scripts/gen_sync.py: never edit it
   types/_openapi.py    MADE from openapi/v2.json by scripts/gen_types.py: never edit it
   types/__init__.py    the public type names (mirrors node-sdk's v2/types.ts)
   gateway.py           the gateway's error bodies and parse_gateway_error
-  _wire.py _retry.py _lifetime.py _agent_env.py _keys.py _errors.py _url.py _js.py   no I/O
+  _wire.py _retry.py _lifetime.py _session_env.py _keys.py _errors.py _url.py _js.py   no I/O
 tests/
   _async/              written by hand; tests/_sync is MADE from it
-  fixtures/agent-env.json   node-sdk's file, byte for byte (scripts/sync-fixtures.sh)
-  live/                skipped unless ONECLI_LIVE_URL and ONECLI_LIVE_KEY are set
+  fixtures/session-env.json   node-sdk's file, byte for byte (scripts/sync-fixtures.sh)
+  live/                skipped unless ONECLI_LIVE_URL and ONECLI_LIVE_KEY are set. The same
+                       cases as node-sdk's test/live/live.test.ts, in its order
 openapi/v2.json        the API description, the same copy node-sdk has
 scripts/               gen_sync.py, gen_types.py, sync-spec.sh, sync-fixtures.sh, check-package.sh
 ```
@@ -47,10 +48,14 @@ scripts/               gen_sync.py, gen_types.py, sync-spec.sh, sync-fixtures.sh
 - **JavaScript's rules where node-sdk leans on them.** Trimming, `Number()`,
   UTF-16 lengths, URL parsing, `URLSearchParams` and `JSON.stringify` differ in
   Python. Use `_js.py` and `_url.py`, and check a new case against Node itself.
-- **Secrets stay hidden.** A key or credential lives in a `Secret`. It never
+- **Secrets stay hidden.** A key or token lives in a `Secret`. It never
   shows in `repr`, `str`, `vars`, pickling, an error message or `on_response`.
+  It is under no plain name in a frame of the SDK either, because a traceback
+  can print a frame's values: a constructor wraps it at once and drops the
+  plain name with `del`, a request body that holds one goes in a `HiddenBody`,
+  and `tests/_async/test_frame_locals.py` fails when one shows.
   An error raised for a network failure never chains the underlying one (a
-  proxy URL can hold a credential). Tests build key-shaped strings from parts.
+  proxy URL can hold a token). Tests build key-shaped strings from parts.
 - **Types are part of the API.** ruff with every rule, pyright strict and ty
   all pass. `pyright --verifytypes onecli --ignoreexternal` stays at 100%
   (`check-package.sh` checks it). No `Any` in a public signature. An expected

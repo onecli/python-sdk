@@ -17,7 +17,7 @@ import pytest
 
 from onecli import OneCLIApiError, OneCLIError, OneCLIRequestError, ResponseInfo
 from onecli._sync._http import Http
-from onecli._wire import MAX_BODY, Method
+from onecli._wire import MAX_BODY, Method, Secret
 from tests._sync.recording import FakeClock, record, stub_client
 from tests.stubs import (
     Answer,
@@ -47,7 +47,7 @@ def make(
     answer = in_order(*steps)
     http = Http(
         URL,
-        BEARER,
+        Secret(BEARER),
         timeout=timeout,
         max_retries=max_retries,
         on_response=None if seen is None else seen.append,
@@ -94,7 +94,7 @@ class TestTryingACallAgain:
         clock = FakeClock()
         http, calls = make(lost, clock=clock)
         with pytest.raises(OneCLIError) as caught:
-            http.json("POST", "/v2/agents", body={"vaultId": "v1"})
+            http.json("POST", "/v2/agent-sessions", body={"vaultId": "v1"})
         assert not isinstance(caught.value, OneCLIRequestError)
         assert str(caught.value) == "Could not reach api.test."
         assert len(calls) == 1
@@ -104,7 +104,7 @@ class TestTryingACallAgain:
     def test_sends_a_post_with_no_key_once_on_not_now_too(self, status: int) -> None:
         http, calls = make(fail(status), clock=FakeClock())
         with pytest.raises(OneCLIApiError) as caught:
-            http.json("POST", "/v2/agents", body={})
+            http.json("POST", "/v2/agent-sessions", body={})
         assert caught.value.status_code == status
         assert len(calls) == 1
 
@@ -117,7 +117,7 @@ class TestTryingACallAgain:
     @pytest.mark.parametrize("method", ["POST", "PATCH"])
     def test_tries_any_call_again_on_429(self, method: Method) -> None:
         http, calls = make(fail(429), json_answer(200, {"ok": True}), clock=FakeClock())
-        assert http.json(method, "/v2/agents", body={}) == {"ok": True}
+        assert http.json(method, "/v2/agent-sessions", body={}) == {"ok": True}
         assert len(calls) == 2
 
 
@@ -146,14 +146,14 @@ class TestTheIdempotencyKey:
 
     def test_is_never_added_to_a_post_whose_route_refuses_one(self) -> None:
         http, calls = make(json_answer(201, {}), clock=FakeClock())
-        http.json("POST", "/v2/agents", body={})
+        http.json("POST", "/v2/agent-sessions", body={})
         assert "idempotency-key" not in calls[0].headers
 
     def test_is_never_added_to_a_call_that_is_not_a_post(self) -> None:
         steps = (json_answer(200, {}), json_answer(200, {}), json_answer(204))
         http, calls = make(*steps, clock=FakeClock())
         http.json("GET", "/v2/vaults", keyed=True)
-        http.json("PUT", "/v2/items/i1/value", body={}, keyed=True)
+        http.json("PUT", "/v2/services/s1/value", body={}, keyed=True)
         http.json("DELETE", "/v2/vaults/v1", keyed=True)
         for call in calls:
             assert "idempotency-key" not in call.headers
@@ -290,9 +290,9 @@ class TestHowLongACallMayTake:
 
     def test_refuses_bad_client_settings_when_the_client_is_made(self) -> None:
         with pytest.raises(OneCLIError, match="max_retries"):
-            Http(URL, BEARER, timeout=10.0, max_retries=-1)
+            Http(URL, Secret(BEARER), timeout=10.0, max_retries=-1)
         with pytest.raises(OneCLIError, match="timeout"):
-            Http(URL, BEARER, timeout=0, max_retries=2)
+            Http(URL, Secret(BEARER), timeout=0, max_retries=2)
 
 
 class TestOnResponse:
@@ -319,11 +319,37 @@ class TestOnResponse:
         assert BEARER not in repr(seen)
         assert "private words" not in repr(seen)
 
-    def test_is_not_told_about_a_try_that_got_no_answer(self) -> None:
+    def test_is_told_about_a_try_that_got_no_answer_so_no_retry_is_silent(self) -> None:
+        clock = FakeClock()
         seen: list[ResponseInfo] = []
-        http, _ = make(lost, json_answer(200, {}), clock=FakeClock(), seen=seen)
+
+        def lost(call: RecordedCall) -> httpx2.Response:
+            del call
+            clock.advance(30)
+            msg = "refused"
+            raise httpx2.ConnectError(msg)
+
+        def found(call: RecordedCall) -> httpx2.Response:
+            del call
+            clock.advance(5)
+            return json_answer(200, {}, {"x-request-id": "req_2"})
+
+        http, _ = make(lost, found, clock=clock, seen=seen)
         http.json("GET", "/v2/vaults")
-        assert [(info.attempt, info.status, info.request_id) for info in seen] == [(2, 200, None)]
+        assert seen == [
+            ResponseInfo("GET", "/v2/vaults", None, None, 1, 30),
+            ResponseInfo("GET", "/v2/vaults", 200, "req_2", 2, 5),
+        ]
+
+    def test_is_told_about_the_last_try_too_when_no_answer_ever_came(self) -> None:
+        seen: list[ResponseInfo] = []
+        http, _ = make(lost, lost, clock=FakeClock(), seen=seen, max_retries=1)
+        with pytest.raises(OneCLIError, match="Could not reach"):
+            http.json("GET", "/v2/vaults")
+        assert [(info.attempt, info.status, info.request_id) for info in seen] == [
+            (1, None, None),
+            (2, None, None),
+        ]
 
     def test_cannot_fail_a_call_by_raising(self) -> None:
         def broken(info: ResponseInfo) -> None:
@@ -334,7 +360,7 @@ class TestOnResponse:
         calls: list[RecordedCall] = []
         http = Http(
             URL,
-            BEARER,
+            Secret(BEARER),
             timeout=10.0,
             max_retries=2,
             on_response=broken,
@@ -345,7 +371,7 @@ class TestOnResponse:
 
     def test_refuses_an_on_response_that_cannot_be_called(self) -> None:
         with pytest.raises(OneCLIError, match=r"on_response must be callable\."):
-            Http(URL, BEARER, timeout=10.0, max_retries=2, on_response=cast("Any", "log"))
+            Http(URL, Secret(BEARER), timeout=10.0, max_retries=2, on_response=cast("Any", "log"))
 
 
 class TestWhatIsSent:
@@ -363,17 +389,21 @@ class TestWhatIsSent:
         assert "content-type" not in public.headers
         assert "authorization" not in public.headers
 
-    def test_no_bearer_sends_no_authorization(self) -> None:
+    def test_no_bearer_refuses_a_call_that_needs_one_before_it_is_sent(self) -> None:
         calls: list[RecordedCall] = []
         http = Http(
             URL,
-            "",
+            Secret(""),
             timeout=10.0,
             max_retries=0,
             http_client=stub_client(in_order(json_answer(200, {})), calls),
         )
-        assert not http.has_bearer
-        http.json("GET", "/v2/health")
+        with pytest.raises(OneCLIError) as caught:
+            http.json("GET", "/v2/vaults")
+        assert str(caught.value) == "No key: pass one to OneCLI(key=...) or set ONECLI_API_KEY."
+        assert calls == []
+        # A call that needs none still goes out, with no Authorization.
+        http.json("GET", "/v2/health", anonymous=True)
         assert "authorization" not in calls[0].headers
 
     def test_the_query_is_written_as_url_search_params_writes_it(self) -> None:
@@ -387,7 +417,7 @@ class TestWhatIsSent:
     def test_the_sdks_own_client_keeps_no_cookie(self, monkeypatch: pytest.MonkeyPatch) -> None:
         set_cookie = json_answer(200, {}, {"set-cookie": "session=abc; Path=/"})
         calls = record(monkeypatch, in_order(set_cookie, json_answer(200, {})))
-        http = Http(URL, BEARER, timeout=10.0, max_retries=0)
+        http = Http(URL, Secret(BEARER), timeout=10.0, max_retries=0)
         http.json("GET", "/v2/vaults")
         http.json("GET", "/v2/vaults")
         assert "cookie" not in calls[1].headers
@@ -508,20 +538,20 @@ class TestWhatIsRead:
 class TestTheTransportItself:
     def test_refuses_a_client_of_the_wrong_kind(self) -> None:
         with pytest.raises(OneCLIError, match="http_client must be an httpx2"):
-            Http(URL, BEARER, timeout=1.0, max_retries=0, http_client=cast("Any", object()))
+            Http(URL, Secret(BEARER), timeout=1.0, max_retries=0, http_client=cast("Any", object()))
 
     def test_closes_its_own_client_but_never_one_it_was_given(self) -> None:
-        own = Http(URL, BEARER, timeout=1.0, max_retries=0)
+        own = Http(URL, Secret(BEARER), timeout=1.0, max_retries=0)
         own.close()
         assert own._client.is_closed  # pyright: ignore[reportPrivateUsage]
         given = stub_client(in_order(), [])
-        http = Http(URL, BEARER, timeout=1.0, max_retries=0, http_client=given)
+        http = Http(URL, Secret(BEARER), timeout=1.0, max_retries=0, http_client=given)
         http.close()
         assert not given.is_closed
         given.close()
 
     def test_shows_no_bearer_and_cannot_be_pickled(self) -> None:
-        http = Http(URL, BEARER, timeout=1.0, max_retries=0)
+        http = Http(URL, Secret(BEARER), timeout=1.0, max_retries=0)
         assert BEARER not in repr(http)
         assert BEARER not in repr(vars(http))
         with pytest.raises(TypeError, match="cannot be pickled"):

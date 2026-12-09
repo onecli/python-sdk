@@ -16,6 +16,7 @@ from typing import Any, Final, Literal, NoReturn, TypeVar, cast, get_args, get_o
 from urllib.parse import quote, quote_plus
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic_core import PydanticSerializationError
 
 from onecli._errors import OneCLIApiError, OneCLIError, OneCLIRequestError
 from onecli._js import js_number, js_pairs, js_usv
@@ -40,6 +41,7 @@ __all__ = [
     "api_error",
     "check_idempotency_key",
     "check_timeout",
+    "check_wait",
     "decode",
     "json_body",
     "normalize_base_url",
@@ -74,12 +76,13 @@ Query = Mapping[str, str | int | bool | None]
 
 @dataclass(frozen=True, slots=True)
 class ResponseInfo:
-    """What ``on_response`` is told about one answer. Never a header, a body or a query."""
+    """What ``on_response`` is told about one try. Never a header, a body or a query."""
 
     method: Method
     path: str
     """The path of the call, without its query."""
-    status: int
+    status: int | None
+    """The answer's status. None: no answer came (the network failed or the try timed out)."""
     request_id: str | None
     """The X-Request-Id of the answer, to quote when asking for help."""
     attempt: int
@@ -89,7 +92,7 @@ class ResponseInfo:
 
 
 ResponseHook = Callable[[ResponseInfo], object]
-"""Called after every answer with a :class:`ResponseInfo`. What it raises is ignored."""
+"""Called after every try with a :class:`ResponseInfo`. What it raises is ignored."""
 
 
 @typing.final
@@ -116,7 +119,7 @@ NOT_GIVEN: Final = NotGiven()
 
 
 class Secret:
-    """A key or credential that never shows in repr, str or a pickle."""
+    """A key or token that never shows in repr, str or a pickle."""
 
     __slots__ = ("_value",)
 
@@ -138,6 +141,22 @@ class Secret:
         raise TypeError(msg)
 
 
+class HiddenBody:
+    """A request body that holds a secret, so it never shows in a repr."""
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value: object) -> None:
+        self._value = value
+
+    def reveal(self) -> object:
+        """The body itself. Do not log it."""
+        return self._value
+
+    def __repr__(self) -> str:
+        return "[redacted]"
+
+
 _T = TypeVar("_T")
 
 
@@ -151,6 +170,18 @@ def check_timeout(timeout: object) -> float:
         msg = "The timeout must be a number of seconds above 0."
         raise OneCLIError(msg)
     return float(timeout)
+
+
+def check_wait(seconds: object, name: str) -> float:
+    """Refuse a wait that is not a number of seconds, 0 or more."""
+    if (
+        isinstance(seconds, bool)
+        or not isinstance(seconds, int | float)
+        or not 0 <= seconds < float("inf")
+    ):
+        msg = f"{name} must be a number of seconds, 0 or more."
+        raise OneCLIError(msg)
+    return float(seconds)
 
 
 def check_idempotency_key(key: object) -> str:
@@ -240,19 +271,25 @@ def url_with_query(base: str, path: str, query: Query | None = None) -> str:
     return f"{base}{path}?{'&'.join(pairs)}" if pairs else f"{base}{path}"
 
 
-def form_query(pairs: Sequence[tuple[str, str]]) -> str:
-    """A query string, written the way URLSearchParams writes one."""
-    return "&".join(f"{_form(name)}={_form(value)}" for name, value in pairs)
-
-
 def _reject_constant(name: str) -> object:
     msg = f"{name} is not JSON"
     raise ValueError(msg)
 
 
 def parse_json(text: str) -> object:
-    """Parse JSON the way JavaScript's JSON.parse does: NaN and Infinity are not JSON."""
-    return json.loads(text, parse_constant=_reject_constant)
+    """Parse JSON the way JavaScript's JSON.parse does: NaN and Infinity are not JSON.
+
+    Text nested deeper than Python reads is not JSON here either: it raises
+    ValueError as any other bad text does, not RecursionError. The ValueError
+    is raised after the RecursionError is let go, so it does not chain json's
+    frames, which hold the text.
+    """
+    try:
+        return json.loads(text, parse_constant=_reject_constant)
+    except RecursionError:
+        pass
+    msg = "The text is nested too deep to read."
+    raise ValueError(msg)
 
 
 def json_body(body: object) -> bytes:
@@ -262,11 +299,29 @@ def json_body(body: object) -> bytes:
     holds them), so such a body is written with every non-ASCII character
     escaped: the same JSON, and a lone surrogate comes out as JSON.stringify
     writes it, ``"\ud800"``.
+
+    A body with a secret comes in as a ``HiddenBody`` and is revealed only
+    inside the call that writes it, so it is under no plain name here. A body
+    JSON cannot carry (bytes, an object, a value that holds itself) is refused
+    with the SDK's own error, raised after json's error is let go: a traceback
+    can show a frame's values, and json's frames hold the body.
     """
     try:
-        return json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+        return _written(body)
+    except (TypeError, ValueError, RecursionError):
+        error = OneCLIError(_NOT_JSON)
+    raise error
+
+
+def _written(body: object) -> bytes:
+    try:
+        return json.dumps(_revealed(body), ensure_ascii=False, separators=(",", ":")).encode()
     except UnicodeEncodeError:
-        return json.dumps(body, separators=(",", ":")).encode()
+        return json.dumps(_revealed(body), separators=(",", ":")).encode()
+
+
+def _revealed(body: object) -> object:
+    return body.reveal() if isinstance(body, HiddenBody) else body
 
 
 def retry_after_of(value: str | None) -> float | None:
@@ -286,7 +341,10 @@ def api_error(
     request_id: str | None,
     retry_after: str | None,
 ) -> OneCLIApiError:
-    """The error for a failed answer: the v2 shape first, then the old flat shapes."""
+    """The error for a failed answer.
+
+    A body that is not the /v2 error shape keeps the status line as its message.
+    """
     code = "unknown"
     message = f"OneCLI returned {status}"
     details: list[ErrorDetail] = []
@@ -311,8 +369,6 @@ def api_error(
         given_id = _field(error, "requestId")
         if isinstance(given_id, str):
             request_id = given_id
-    elif isinstance(error, str):
-        message = error
     return OneCLIApiError(
         message,
         url=url,
@@ -452,18 +508,48 @@ def to_wire(value: object, shape: Any = None) -> object:  # noqa: ANN401 - a typ
     mapping is read into ``shape`` (a model or a union of models) so its
     Python names become the API's names; a mapping that fits no shape is sent
     as written, and the server judges it. Lists and nested values are walked.
+    A mapping or a list that holds itself has no JSON and is refused. So is a
+    model that holds itself, a model with a field JSON cannot carry, and a
+    value nested deeper than Python walks. Each is raised after the first
+    error is let go, so it does not chain its frames, which hold the value.
     """
+    try:
+        return _to_wire(value, shape, frozenset())
+    except RecursionError:
+        msg = "A value nested too deep cannot be sent."
+    except PydanticSerializationError:
+        msg = _NOT_JSON
+    except ValueError as error:
+        # pydantic's own words for a model that holds itself. Any other
+        # ValueError is the caller's own and goes on as it came.
+        if not str(error).startswith(_PYDANTIC_CYCLE):
+            raise
+        msg = _HOLDS_ITSELF
+    raise OneCLIError(msg)
+
+
+_HOLDS_ITSELF: Final = "A value that holds itself cannot be sent."
+_NOT_JSON: Final = "The request body cannot be written as JSON."
+_PYDANTIC_CYCLE: Final = "Circular reference detected"
+
+
+def _to_wire(value: object, shape: Any, above: frozenset[int]) -> object:  # noqa: ANN401 - a type form
+    """``to_wire``, with the ids of the mappings and lists this value is inside."""
     if isinstance(value, BaseModel):
         return _dump(value)
+    me = id(value)
+    if not isinstance(value, Mapping | list | tuple):
+        return value
+    if me in above:
+        raise OneCLIError(_HOLDS_ITSELF)
+    inside = above | {me}
     if isinstance(value, Mapping):
         mapping = cast("Mapping[str, object]", value)
         if shape is not None:
             try:
-                return to_wire(_adapter(shape).validate_python(dict(mapping)))
+                return _to_wire(_adapter(shape).validate_python(dict(mapping)), None, inside)
             except ValidationError:
                 pass
-        return {str(k): to_wire(v) for k, v in mapping.items()}
-    if isinstance(value, list | tuple):
-        items = cast("Sequence[object]", value)
-        return [to_wire(v, shape) for v in items]
-    return value
+        return {str(k): _to_wire(v, None, inside) for k, v in mapping.items()}
+    items = cast("Sequence[object]", value)
+    return [_to_wire(v, shape, inside) for v in items]

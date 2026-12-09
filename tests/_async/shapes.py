@@ -9,8 +9,9 @@ does not collect this file.
 Where the types differ from node-sdk's:
 
 - Two lifetimes at once (``ttl_seconds`` with ``expires_at`` or ``no_expiry``)
-  type-check, and ``agents.create`` refuses them before any call. Spelling the
-  rule out would take sixteen overloads.
+  type-check on ``agent_sessions.create``, which refuses them before any
+  call. Spelling the rule out would take eight overloads. ``extend`` does
+  spell it out: it has three.
 - node-sdk's "keep code written for 4.0 compiling" checks have no Python twin:
   the Python SDK starts at 0.1.0, with no ``VaultDetail``.
 """
@@ -19,103 +20,164 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, assert_type
 
-from onecli import AsyncAgentSignup, AsyncConnectedAgent, AsyncOneCLI, SandboxAgent
-from onecli.types import Item, KeptAgent, Page, Vault
+from onecli import (
+    AsyncAgentSession,
+    AsyncAgentSessionRequest,
+    AsyncOneCLI,
+    AsyncSandboxSession,
+)
+from onecli.types import (
+    AccessRequest,
+    AgentSessionDetails,
+    AgentSessionSummary,
+    OwnService,
+    Page,
+    Service,
+    Source,
+    Vault,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from onecli import AsyncOneCLIAgent
+    from onecli import AsyncOneCLIAgentSession
 
 
 async def shapes(onecli: AsyncOneCLI) -> None:
-    create = onecli.agents.create
+    create = onecli.agent_sessions.create
 
-    # One vault, by id or by name.
-    await create(vault_id="v1")
-    await create(vault_name="Production")
+    # One vault, by id or by name, and the services the session may use.
+    await create(vault_id="v1", services="all")
+    await create(vault_name="Production", services=["svc1", "svc2"])
+    await create(vault_id="v1", services=("svc1",), source_ids=["src1"])
+    await create(vault_id="v1", services=[])
+    # services is required: leaving it out never means "all".
+    await create(vault_id="v1")  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
+    await create(vault_name="Production", name="bot")  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
+    # None is not a way to say "all" either.
+    await create(vault_id="v1", services=None)  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-argument-type]
     # A vault is required.
-    await create(name="bot")  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
+    await create(services="all")  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
     # Not both a vault_id and a vault_name.
-    await create(vault_id="v1", vault_name="Production")  # pyright: ignore[reportCallIssue, reportArgumentType]  # ty: ignore[no-matching-overload]
+    await create(vault_id="v1", vault_name="Production", services="all")  # pyright: ignore[reportCallIssue, reportArgumentType]  # ty: ignore[no-matching-overload]
 
     # The lifetimes.
-    await create(vault_id="v1", ttl_seconds=600)
-    await create(vault_id="v1", expires_at="2026-12-24T00:00:00Z")
-    await create(vault_id="v1", no_expiry=True)
+    await create(vault_id="v1", services="all", ttl_seconds=600)
+    await create(vault_id="v1", services="all", expires_at="2026-12-24T00:00:00Z")
+    await create(vault_id="v1", services="all", no_expiry=True)
     # ttl_seconds is a number.
-    await create(vault_id="v1", ttl_seconds="600")  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-argument-type]
+    await create(vault_id="v1", services="all", ttl_seconds="600")  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-argument-type]
 
-    # The words that describe an agent.
+    # The labels.
     await create(
         vault_name="Production",
+        services="all",
         name="nightly",
         runtime="docker",
-        host="box-7",
         provider="e2b",
         kind="claude",
         home="/home/agent/.onecli",
         ttl_seconds=900,
     )
-    # runtime is one of the four the server knows.
-    await create(vault_id="v1", runtime="plan9")  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-argument-type]
-    # A field the call does not have.
-    await create(vault_id="v1", ttl_second=600)  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
+    # A field the call does not have: the server takes no host.
+    await create(vault_id="v1", services="all", host="box-7")  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
+    # No token you already hold goes into a start.
+    await create(vault_id="v1", services="all", held_credential="x")  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
 
-    # With no held credential the answer always has a credential.
-    assert_type(await create(vault_id="v1"), AsyncConnectedAgent)
+    # The answer always has the token.
+    assert_type(await create(vault_id="v1", services="all"), AsyncAgentSession)
     assert_type(
-        await create(vault_name="Production", timeout=5.0, max_retries=0), AsyncConnectedAgent
+        await create(vault_name="Production", services="all", timeout=5.0, max_retries=0),
+        AsyncAgentSession,
     )
-    # With one, the server may answer the agent the place already holds.
-    assert_type(await create(vault_id="v1", held_credential="x"), AsyncConnectedAgent | KeptAgent)
+
+    # The reads answer plain shapes, with no token.
+    sessions = onecli.agent_sessions
+    assert_type(await sessions.list(vault="v1", status="live"), Page[AgentSessionSummary])
+    assert_type(await sessions.get("s1"), AgentSessionDetails)
+    assert_type(await sessions.rename("s1", name="x"), AgentSessionDetails)
+    # status is live or ended: expired sessions are listed with the ended ones.
+    await sessions.list(status="expired")  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-argument-type]
+
+    # extend takes exactly one end.
+    assert_type(await sessions.extend("s1", ttl_seconds=600), AgentSessionDetails)
+    assert_type(await sessions.extend("s1", expires_at="2026-12-24T00:00:00Z"), AgentSessionDetails)
+    assert_type(await sessions.extend("s1", no_expiry=True), AgentSessionDetails)
+    await sessions.extend("s1")  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
+    await sessions.extend("s1", ttl_seconds=600, no_expiry=True)  # pyright: ignore[reportCallIssue, reportArgumentType]  # ty: ignore[no-matching-overload]
+    assert_type(await sessions.add_service("s1", "svc1"), None)
+    assert_type(await sessions.end("s1"), None)
+
+    # Access requests.
     assert_type(
-        await create(vault_name="Production", held_credential="x", replace=True),
-        AsyncConnectedAgent | KeptAgent,
+        await onecli.access_requests.list(vault="v1", session="s1", status="pending"),
+        Page[AccessRequest],
     )
+    assert_type(await onecli.access_requests.allow("r1", service_id="svc1"), AccessRequest)
+    assert_type(await onecli.access_requests.deny("r1"), AccessRequest)
 
     # The per-call options are keywords on every kind of method.
     assert_type(await onecli.vaults.list(q="pr", timeout=5.0), Page[Vault])
     assert_type(await onecli.vaults.get_by_name("Production", timeout=2.0), Vault)
+    assert_type(await onecli.vaults.sources("v1"), Page[Source])
     assert_type(await onecli.vaults.create(name="Prod", idempotency_key="k", max_retries=3), Vault)
-    assert_type(await onecli.items.update("i1", name="n", if_match=3), Item)
-    assert_type(await onecli.items.delete("i1", destroy=True), None)
+    assert_type(await onecli.services.update("i1", name="n", if_match=3), Service)
+    assert_type(await onecli.services.delete("i1", destroy=True), None)
     # set_value needs the version that was read.
-    await onecli.items.set_value("i1", "made-up-value")  # pyright: ignore[reportCallIssue]  # ty: ignore[missing-argument]
+    await onecli.services.set_value("i1", "made-up-value")  # pyright: ignore[reportCallIssue]  # ty: ignore[missing-argument]
     # An option the calls do not have.
     await onecli.vaults.get("v1", retries=2)  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
     # Options are never positional.
     await onecli.vaults.list("pr")  # pyright: ignore[reportCallIssue]  # ty: ignore[too-many-positional-arguments]
 
 
-async def sandbox_members(agent: AsyncConnectedAgent) -> None:
-    """The agent's sandbox members."""
-    assert_type(agent.env, dict[str, str])
-    assert_type(agent.setup_command, str)
-    assert_type(agent.allow_hosts, list[str])
-    base_url: Callable[[str], str] = agent.base_url
-    disconnect: Callable[[], Awaitable[None]] = agent.disconnect
-    async with agent as held:
-        assert_type(held, AsyncConnectedAgent)
-    del base_url, disconnect
+async def sandbox_members(session: AsyncAgentSession) -> None:
+    """The session's sandbox members."""
+    assert_type(session.token, str)
+    assert_type(session.env, dict[str, str])
+    assert_type(session.setup_command, str)
+    assert_type(session.allow_hosts, list[str])
+    base_url: Callable[[str], str] = session.base_url
+    end: Callable[[], Awaitable[None]] = session.end
+    async with session as held:
+        assert_type(held, AsyncAgentSession)
+    del base_url, end
 
 
-async def sign_up_and_sandbox(me: AsyncOneCLIAgent) -> None:
-    """A sign-up and a credential you hold answer the same kind of agent."""
-    signup = await AsyncOneCLI.sign_up(name="bot", runtime="linux", kind="claude", home="/tmp/x")
-    assert_type(signup, AsyncAgentSignup)
-    assert_type(signup.user_code, str)
-    assert_type(signup.interval, int)
-    assert_type(await signup.wait(), SandboxAgent)
-    assert_type(await me.sandbox(home="/tmp/x", timeout=5, max_retries=1), SandboxAgent)
-    # The person who approves picks the vault, not the sign-up.
-    await AsyncOneCLI.sign_up(vault_id="v1")  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
-    # A sign-up takes no credential: it is how an agent gets one.
-    await AsyncOneCLI.sign_up(credential="x")  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
-    # runtime is one of the four the server knows.
-    await AsyncOneCLI.sign_up(runtime="plan9")  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-argument-type]
+async def request_and_sandbox(me: AsyncOneCLIAgentSession) -> None:
+    """A session request answers a started session. A token you hold answers a sandbox session."""
+    request = await AsyncOneCLI.request_session(
+        name="bot", runtime="linux", kind="claude", home="/tmp/x"
+    )
+    assert_type(request, AsyncAgentSessionRequest)
+    assert_type(request.user_code, str)
+    assert_type(request.interval, int)
+    assert_type(await request.wait(), AsyncAgentSession)
+    held = await me.sandbox(home="/tmp/x", timeout=5, max_retries=1)
+    assert_type(held, AsyncSandboxSession)
+    # A session you were handed is not yours to end by leaving a scope.
+    async with held:  # pyright: ignore[reportGeneralTypeIssues]  # ty: ignore[invalid-context-manager]
+        pass
+    # The person who approves picks the vault and the services, not the request.
+    await AsyncOneCLI.request_session(vault_id="v1")  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
+    await AsyncOneCLI.request_session(services="all")  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
+    # A request takes no token: it is how a place gets one.
+    await AsyncOneCLI.request_session(token="x")  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
     # Options are never positional.
-    await AsyncOneCLI.sign_up("bot")  # pyright: ignore[reportCallIssue]  # ty: ignore[too-many-positional-arguments]
-    # The agent agents.create answers is one too, that can also disconnect.
-    connected: SandboxAgent = await AsyncOneCLI(key="k").agents.create(vault_id="v1")
-    del connected
+    await AsyncOneCLI.request_session("bot")  # pyright: ignore[reportCallIssue]  # ty: ignore[too-many-positional-arguments]
+    # The session agent_sessions.create answers is a sandbox session too.
+    started: AsyncSandboxSession = await AsyncOneCLI(key="k").agent_sessions.create(
+        vault_id="v1", services="all"
+    )
+    del started
+
+    # What the session's own part asks for: exactly one thing.
+    assert_type(await me.services(), Page[OwnService])
+    assert_type(await me.request(service="github", reason="why"), AccessRequest)
+    assert_type(await me.request(more_seconds=3600), AccessRequest)
+    await me.request()  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
+    await me.request(service="github", more_seconds=60)  # pyright: ignore[reportCallIssue, reportArgumentType]  # ty: ignore[no-matching-overload]
+    # The thing to ask for is named: a bare word could be either.
+    await me.request("github")  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
+    assert_type(await me.wait_for_request("r1", timeout_seconds=60), AccessRequest)
+    assert_type(await me.end(), None)

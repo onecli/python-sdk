@@ -2,7 +2,7 @@
 
 Every model here is made from the server's API description (openapi/v2.json),
 the way node-sdk's ``v2/types.ts`` is. Attributes have Python names
-(``vault.agent_count``); ``model_dump(by_alias=True)`` gives the API's names.
+(``vault.service_count``); ``model_dump(by_alias=True)`` gives the API's names.
 A field or enum value the SDK does not know yet is kept, never refused.
 """
 
@@ -14,39 +14,30 @@ from pydantic import Field
 
 from onecli.types._base import Model
 from onecli.types._openapi import (
+    AccessRequest,
+    AccessRequestService,
     Activity,
-    Agent,
-    AgentCheck,
-    AgentCheckUnknown,
-    AgentCreatedBy,
-    AgentGateway,
-    AgentItem,
-    AgentSelf,
-    AgentVault,
+    AgentSessionDetails,
+    AgentSessionSelf,
+    AgentSessionSelfVault,
+    AgentSessionService,
+    AgentSessionStartedBy,
+    AgentSessionStartingKey,
+    AgentSessionSummary,
+    AgentSessionVault,
     ApiKeyCreate,
     Approval,
     ApprovalDecided,
     AppTarget,
     ConnectionTarget,
-    ConnectToken,
-    CreatedAgent,
-    CreatedConnectToken,
-    CreatedOneUseConnectToken,
     Error,
     ErrorDetail,
     GroupRuleIdentity,
     HeaderInjection,
     Health,
-    Item,
-    ItemDetails,
-    ItemPermissions,
-    ItemVersion,
-    ItemVersionRestored,
-    KeptAgent,
     Key,
     LlmKeyCreate,
     NetworkTarget,
-    OneUseConnectToken,
     OrgRule,
     OrgRuleAppTarget,
     OrgRuleCondition,
@@ -54,11 +45,22 @@ from onecli.types._openapi import (
     OrgRuleIdentity,
     OrgRuleNetworkTarget,
     OrgRuleSecretTarget,
+    OwnService,
     PathRegexInjection,
     PathTemplateInjection,
     PermissionSummary,
     QueryParamInjection,
     SecretTarget,
+    Service,
+    ServiceDetails,
+    ServicePermissions,
+    ServiceVersion,
+    ServiceVersionRestored,
+    SessionCheck,
+    SessionCheckUnknown,
+    SessionGateway,
+    Source,
+    StartedAgentSession,
     ToolPermission,
     ToolPermissionWrite,
     Usage,
@@ -69,20 +71,22 @@ from onecli.types._openapi import (
 )
 
 __all__ = [
+    "AccessRequest",
+    "AccessRequestKind",
+    "AccessRequestService",
+    "AccessRequestStatus",
     "Activity",
     "ActivityResult",
-    "Agent",
-    "AgentCheck",
-    "AgentCheckDecision",
-    "AgentCheckUnknown",
-    "AgentCreatedBy",
-    "AgentGateway",
-    "AgentItem",
-    "AgentItemRequest",
-    "AgentRuntime",
-    "AgentSelf",
-    "AgentStatus",
-    "AgentVault",
+    "AgentSessionDetails",
+    "AgentSessionSelf",
+    "AgentSessionSelfVault",
+    "AgentSessionService",
+    "AgentSessionServiceKind",
+    "AgentSessionStartedBy",
+    "AgentSessionStartingKey",
+    "AgentSessionStatus",
+    "AgentSessionSummary",
+    "AgentSessionVault",
     "ApiErrorBody",
     "ApiErrorCode",
     "ApiErrorDetail",
@@ -92,29 +96,18 @@ __all__ = [
     "ApprovalDecided",
     "ApprovalDecision",
     "ApprovalList",
-    "ConnectToken",
     "ConnectionTarget",
-    "CreatedAgent",
-    "CreatedConnectToken",
-    "CreatedOneUseConnectToken",
+    "Error",
+    "ErrorDetail",
     "GroupRuleIdentity",
     "HeaderInjection",
     "Health",
     "InjectionConfig",
-    "Item",
-    "ItemDetails",
-    "ItemKind",
-    "ItemPermissions",
-    "ItemState",
-    "ItemVersion",
-    "ItemVersionRestored",
-    "KeptAgent",
     "Key",
     "LlmKeyCreate",
     "LlmProvider",
     "Model",
     "NetworkTarget",
-    "OneUseConnectToken",
     "OrgRule",
     "OrgRuleAction",
     "OrgRuleAppTarget",
@@ -126,6 +119,7 @@ __all__ = [
     "OrgRuleSecretTarget",
     "OrgRuleTarget",
     "OrgRuleTargetInput",
+    "OwnService",
     "Page",
     "PathRegexInjection",
     "PathTemplateInjection",
@@ -134,6 +128,19 @@ __all__ = [
     "QueryParamInjection",
     "RateLimitWindow",
     "SecretTarget",
+    "Service",
+    "ServiceDetails",
+    "ServiceKind",
+    "ServicePermissions",
+    "ServiceState",
+    "ServiceVersion",
+    "ServiceVersionRestored",
+    "SessionCheck",
+    "SessionCheckDecision",
+    "SessionCheckUnknown",
+    "SessionGateway",
+    "Source",
+    "StartedAgentSession",
     "ToolPermission",
     "ToolPermissionWrite",
     "Usage",
@@ -162,23 +169,6 @@ class ApprovalList(Model):
     """True: you can use more vaults than one call reads. Name a vault to read it."""
 
 
-class AgentItemRequest(Model):
-    """What ``agent.request(service)`` gives: a link for the agent's person."""
-
-    service: str
-    vault_id: str = Field(alias="vaultId")
-    path: str
-    """The dashboard path.
-
-    For an app id (no dot, like ``github``): the app's connect step in the
-    agent's vault, naming the agent. For a host: the vault.
-    """
-    url: str | None
-    """The full link, or None when the dashboard's address is not known."""
-    message: str
-    """A line to show the person."""
-
-
 # Names for the server's own error shape, as node-sdk has them.
 ApiErrorBody = Error
 ApiErrorDetail = ErrorDetail
@@ -186,6 +176,8 @@ ApiErrorCode = Literal[
     "bad_request",
     "validation_failed",
     "unauthenticated",
+    "session_over",
+    "session_paused",
     "forbidden",
     "not_found",
     "conflict",
@@ -202,20 +194,28 @@ ApiErrorCode = Literal[
 ]
 
 # The enums of the API, by name. A test keeps each one equal to the spec's.
-ItemKind = Literal["app", "api_key", "llm_key"]
-ItemState = Literal["ready", "reauth_required", "disconnected"]
+ServiceKind = Literal["app", "api_key", "llm_key"]
+ServiceState = Literal["ready", "reauth_required", "disconnected"]
 PermissionLevel = Literal["allow", "ask", "never"]
-AgentStatus = Literal["active", "expired"]
-AgentRuntime = Literal["docker", "linux", "macos", "windows"]
+AgentSessionStatus = Literal["live", "paused", "expired", "ended"]
+"""``live``: its token works. ``paused``: not over, but its token does not work
+now, because the person who started it can no longer use the vault. It works
+again by itself when they can. ``expired``: its end date passed. ``ended``:
+someone ended it, or its key was revoked. Only a ``live`` session can make a call.
+"""
+AgentSessionServiceKind = Literal["app", "api_key", "llm_key", "source"]
+"""What a session lists: a service of its vault, or a source (a password manager)."""
+AccessRequestKind = Literal["service", "time"]
+AccessRequestStatus = Literal["pending", "allowed", "denied", "expired"]
 ApprovalDecision = Literal["approve", "deny", "always_allow"]
 ActivityResult = Literal["allowed", "blocked", "approval", "rate_limited"]
-AgentCheckDecision = Literal[
-    "allowed", "blocked", "needs_approval", "no_item", "destination_refused", "unknown"
+SessionCheckDecision = Literal[
+    "allowed", "blocked", "needs_approval", "no_service", "destination_refused", "unknown"
 ]
 LlmProvider = Literal["anthropic", "openai"]
 OrgRuleAction = Literal["allow", "block"]
 RateLimitWindow = Literal["minute", "hour", "day"]
-UsageDays = Literal[4, 30]
+UsageDays = Literal[4, 14, 30]
 
 InjectionConfig = HeaderInjection | QueryParamInjection | PathTemplateInjection | PathRegexInjection
 """How an API key goes into a request: a header, a query parameter, or the path."""

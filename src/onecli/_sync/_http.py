@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import TYPE_CHECKING, Final, cast
 
@@ -69,7 +69,15 @@ class _ReadTimeoutError(Exception):
 class _Answer:
     status: int
     headers: httpx2.Headers
-    text: str
+    # An answer can hold a token that is shown once: never in a repr.
+    text: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class _Body:
+    """A request body as bytes. It can hold a secret: never in a repr."""
+
+    data: bytes = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,22 +88,43 @@ class _Failed:
     final: bool = False
 
 
+def _lost(message: str, if_lost: str | None) -> str:
+    # No answer says nothing about whether the server did the work.
+    return message if if_lost is None else f"{message} {if_lost}"
+
+
 def _no_cookies() -> CookieJar:
     # Like fetch, the client keeps no cookie from one call to the next.
     return CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
 
 
+def _with_key(
+    headers: Mapping[str, str] | None, idempotency_key: str | None, *, own: bool
+) -> dict[str, str]:
+    """The call's extra headers, with its Idempotency-Key.
+
+    One key for every try of the call. A key the caller gave wins. ``own``:
+    the SDK sends one of its own when the caller gave none.
+    """
+    extra = dict(headers or {})
+    if idempotency_key is not None:
+        extra[IDEMPOTENCY_HEADER] = check_idempotency_key(idempotency_key)
+    if own and IDEMPOTENCY_HEADER not in extra:
+        extra[IDEMPOTENCY_HEADER] = str(uuid.uuid4())
+    return extra
+
+
 class Http:
     """The transport shared by both parts.
 
-    It holds the bearer in a private slot, so the credential never shows in
+    It holds the bearer in a private slot, so the key or token never shows in
     repr, vars or an error message.
     """
 
     def __init__(
         self,
         base_url: str,
-        bearer: str,
+        bearer: Secret,
         *,
         timeout: float,
         max_retries: int,
@@ -113,16 +142,34 @@ class Http:
         if http_client is not None and not isinstance(cast("object", http_client), httpx2.Client):
             msg = "http_client must be an httpx2.Client."
             raise OneCLIError(msg)
-        self._bearer: Final = Secret(bearer)
+        self._bearer: Final = bearer
         self._on_response: Final = on_response
         self._clock: Final = clock
         self._owns_client: Final = http_client is None
         self._client: Final = new_client(_no_cookies()) if http_client is None else http_client
 
-    @property
-    def has_bearer(self) -> bool:
-        """Whether a bearer is set."""
-        return bool(self._bearer)
+    def with_bearer(self, bearer: Secret) -> Http:
+        """A transport with the same settings and another bearer.
+
+        It works after this one was closed: it uses the caller's client when
+        they gave one, and makes its own otherwise. Close it when done.
+        """
+        return Http(
+            self.base_url,
+            bearer,
+            timeout=self.timeout,
+            max_retries=self.max_retries,
+            on_response=self._on_response,
+            http_client=None if self._owns_client else self._client,
+            clock=self._clock,
+        )
+
+    def reopened(self) -> Http:
+        """A transport with the same settings and the same bearer.
+
+        It works after this one was closed. Close it when done.
+        """
+        return self.with_bearer(self._bearer)
 
     def close(self) -> None:
         """Close the connection pool, unless the caller gave it."""
@@ -130,20 +177,19 @@ class Http:
             self._client.close()
 
     def __repr__(self) -> str:
-        return f"Http({self.base_url!r})"
+        # Read with a default: a traceback can print a transport whose making was refused.
+        return f"Http({getattr(self, 'base_url', None)!r})"
 
     def __reduce__(self) -> tuple[object, ...]:
         msg = "A OneCLI client cannot be pickled: it holds a key."
         raise TypeError(msg)
 
-    def _headers(
-        self, extra: Mapping[str, str] | None, *, anonymous: bool, has_body: bool
-    ) -> dict[str, str]:
+    @staticmethod
+    def _headers(extra: Mapping[str, str] | None, *, has_body: bool) -> dict[str, str]:
+        """Every header but the bearer, which ``_once`` adds to the request itself."""
         headers = {"Accept": "application/json", CLIENT_HEADER: CLIENT_VALUE, **(extra or {})}
         if has_body:
             headers["Content-Type"] = "application/json"
-        if not anonymous and self._bearer:
-            headers["Authorization"] = f"Bearer {self._bearer.reveal()}"
         return headers
 
     def json(
@@ -157,6 +203,7 @@ class Http:
         anonymous: bool = False,
         keyed: bool = False,
         idempotency_key: str | None = None,
+        if_lost: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
     ) -> object:
@@ -164,8 +211,10 @@ class Http:
 
         Tried again when that is safe. ``body`` None sends no body. ``keyed``:
         the route takes an Idempotency-Key, so the SDK sends one and the call
-        can be tried again without doing its work twice. Returns the parsed
-        answer, or None for an empty one.
+        can be tried again without doing its work twice. ``if_lost``: what to
+        add to the error when no answer came, for a call that is never sent
+        again and may have run. Returns the parsed answer, or None for an
+        empty one.
         """
         status, url, text = self._send(
             method,
@@ -176,6 +225,7 @@ class Http:
             anonymous=anonymous,
             keyed=keyed,
             idempotency_key=idempotency_key,
+            if_lost=if_lost,
             timeout=timeout,
             max_retries=max_retries,
         )
@@ -185,7 +235,34 @@ class Http:
             return parse_json(text)
         except ValueError:
             error = not_json(url, status)
+        # The body is not kept in this frame: a traceback can show a frame's values.
+        del text
         raise error
+
+    def text(
+        self,
+        method: Method,
+        path: str,
+        *,
+        anonymous: bool = False,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> str:
+        """A /v2 call that answers text, not JSON. The retries and the errors of ``json``."""
+        _, _, text = self._send(
+            method,
+            path,
+            query=None,
+            body=None,
+            headers=None,
+            anonymous=anonymous,
+            keyed=False,
+            idempotency_key=None,
+            if_lost=None,
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return text
 
     def _send(
         self,
@@ -198,6 +275,7 @@ class Http:
         anonymous: bool,
         keyed: bool,
         idempotency_key: str | None,
+        if_lost: str | None,
         timeout: float | None,
         max_retries: int | None,
     ) -> tuple[int, str, str]:
@@ -209,27 +287,31 @@ class Http:
         """
         try_ms = check_timeout(self.timeout if timeout is None else timeout) * 1000
         retries = check_max_retries(self.max_retries if max_retries is None else max_retries)
-        extra = dict(headers or {})
-        if idempotency_key is not None:
-            extra[IDEMPOTENCY_HEADER] = check_idempotency_key(idempotency_key)
-        # One key for every try of this call. A key the caller gave wins.
-        if keyed and method == "POST" and retries > 0 and IDEMPOTENCY_HEADER not in extra:
-            extra[IDEMPOTENCY_HEADER] = str(uuid.uuid4())
+        # A call that needs a key and has none is refused here: sent, it would
+        # come back as a 401 that says nothing about where the key was lost.
+        if not anonymous and not self._bearer:
+            msg = "No key: pass one to OneCLI(key=...) or set ONECLI_API_KEY."
+            raise OneCLIError(msg)
+        extra = _with_key(headers, idempotency_key, own=keyed and method == "POST" and retries > 0)
         is_keyed = method == "POST" and IDEMPOTENCY_HEADER in extra
         url = url_with_query(self.base_url, path, query)
-        content = None if body is None else json_body(body)
-        sent = self._headers(extra, anonymous=anonymous, has_body=content is not None)
+        # Nothing that holds a secret stays under a plain name in this frame: a
+        # traceback can show a frame's values. A body with a secret comes in a
+        # HiddenBody that only `json_body` opens, its bytes go into a _Body, and
+        # the bearer is added in `_once`.
+        content = None if body is None else _Body(json_body(body))
+        sent = self._headers(extra, has_body=content is not None)
 
         deadline = self._clock.now() + try_ms * (retries + 1)
         attempt = 1
         while True:
             started = self._clock.now()
             limit = max(1.0, min(try_ms, deadline - started))
-            result = self._once(method, url, sent, content, limit)
+            result = self._once(method, url, sent, content, limit, signed=not anonymous)
             if isinstance(result, _Failed) and result.final:
-                raise OneCLIError(result.message)
+                raise OneCLIError(_lost(result.message, if_lost))
+            self._tell(method, path, result, attempt, started)
             if isinstance(result, _Answer):
-                self._tell(method, path, result, attempt, started)
                 outcome: Outcome = StatusAnswer(
                     result.status, result.headers.get(_REPLAYED_HEADER) == "true"
                 )
@@ -246,7 +328,7 @@ class Http:
                     attempt += 1
                     continue
             if isinstance(result, _Failed):
-                raise OneCLIError(result.message)
+                raise OneCLIError(_lost(result.message, if_lost))
             if not _OK_LOW <= result.status <= _OK_HIGH:
                 raise api_error(
                     status=result.status,
@@ -262,16 +344,24 @@ class Http:
         method: Method,
         url: str,
         headers: dict[str, str],
-        content: bytes | None,
+        content: _Body | None,
         limit_ms: float,
+        *,
+        signed: bool,
     ) -> _Answer | _Failed:
         """One try: send, and read the whole body within ``limit_ms``."""
         checkpoint()
         host = safe_origin(url)
         ends = self._clock.now() + limit_ms
         request = self._client.build_request(
-            method, url, headers=headers, content=content, timeout=limit_ms / 1000
+            method,
+            url,
+            headers=headers,
+            content=None if content is None else content.data,
+            timeout=limit_ms / 1000,
         )
+        if signed:
+            request.headers["Authorization"] = f"Bearer {self._bearer.reveal()}"
         reading = False
         try:
             with try_deadline(limit_ms / 1000):
@@ -312,16 +402,17 @@ class Http:
         return b"".join(chunks).decode("utf-8-sig", errors="replace")
 
     def _tell(
-        self, method: Method, path: str, answer: _Answer, attempt: int, started: float
+        self, method: Method, path: str, result: _Answer | _Failed, attempt: int, started: float
     ) -> None:
-        """Tell ``on_response`` about one answer. What it raises is dropped."""
+        """Tell ``on_response`` about one try. What it raises is dropped."""
         if self._on_response is None:
             return
+        answer = result if isinstance(result, _Answer) else None
         info = ResponseInfo(
             method=method,
             path=path,
-            status=answer.status,
-            request_id=answer.headers.get("x-request-id"),
+            status=None if answer is None else answer.status,
+            request_id=None if answer is None else answer.headers.get("x-request-id"),
             attempt=attempt,
             duration_ms=max(0, round(self._clock.now() - started)),
         )

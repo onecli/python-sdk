@@ -3,99 +3,101 @@
 from __future__ import annotations
 
 import re
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
 from onecli._errors import OneCLIError
+from onecli._js import js_trim
+from onecli._tokens import TOKEN_CHARS, TOKEN_PREFIXES, TokenKind
+
+if TYPE_CHECKING:
+    from onecli._wire import Secret
 
 __all__ = [
-    "AGENT_PREFIX",
-    "CONNECT_PREFIX",
-    "MANAGING_PREFIX",
-    "OLD_AGENT_PREFIXES",
     "KeyKind",
-    "assert_agent_credential",
-    "assert_connect_token",
     "assert_owner_key",
+    "assert_session_token",
+    "blank_is_empty",
+    "is_text",
     "key_kind",
 ]
 
-AGENT_PREFIX: Final = "oc_agent_"
-"""An agent credential starts with this."""
-CONNECT_PREFIX: Final = "oc_connect_"
-"""A vault's connect token starts with this."""
-MANAGING_PREFIX: Final = "oc_key_"
-"""A managing key starts with this."""
-OLD_AGENT_PREFIXES: Final = ("aoc_", "oat_")
-"""The old agent tokens from before 3.0. OneCLI 3.0 no longer accepts them."""
-# One-purpose tokens that are never a key: a sign-up poll and directory sync.
-_OTHER_PREFIXES: Final = ("oc_poll_", "oc_scim_")
-_TOKEN_RE: Final = re.compile(r"[A-Za-z0-9_\-.]+")
+_TOKEN_RE: Final = re.compile(f"[{TOKEN_CHARS}]+")
 
-KeyKind = Literal["managing", "agent", "connect", "old-agent", "other", "none"]
+KeyKind = TokenKind | Literal["none"]
+
+
+def is_text(value: object) -> bool:
+    """Whether a key or token a caller gave is a str. The types say so, a caller may not.
+
+    It never raises, so its frame is in no traceback.
+    """
+    return isinstance(value, str)
+
+
+def blank_is_empty(value: str) -> str:
+    """A key or token of only whitespace, read as no key at all (``""``).
+
+    Sent, it would be a bare ``Bearer``, and the 401 names no cause. It never
+    raises, so its frame, which holds the plain value, is in no traceback.
+    """
+    return "" if is_text(value) and js_trim(value) == "" else value
 
 
 def key_kind(key: str) -> KeyKind:
-    """Which kind of token ``key`` is, from its prefix."""
-    if key == "":
+    """Which kind of token ``key`` is, from its prefix.
+
+    It never raises, so its frame, which holds the plain value, is in no
+    traceback: what is not a str is no token (``"none"``). The checks below
+    do not call it. They read a ``Secret`` with ``_kind_of``.
+    """
+    if not is_text(key) or key == "":
         return "none"
-    if key.startswith(AGENT_PREFIX):
-        return "agent"
-    if key.startswith(CONNECT_PREFIX):
-        return "connect"
-    if key.startswith(OLD_AGENT_PREFIXES):
-        return "old-agent"
-    if key.startswith(_OTHER_PREFIXES):
-        return "other"
+    for kind, prefix in TOKEN_PREFIXES.items():
+        if key.startswith(prefix):
+            return kind
+    # Anything else is sent as a key, an older API key too: the server says what it is.
     return "managing"
 
 
-def assert_owner_key(key: str) -> None:
+def _kind_of(secret: Secret) -> KeyKind:
+    """``key_kind`` of a ``Secret``, with the value under no plain name in any frame."""
+    if not secret or not is_text(secret.reveal()):
+        return "none"
+    for kind, prefix in TOKEN_PREFIXES.items():
+        if secret.reveal().startswith(prefix):
+            return kind
+    return "managing"
+
+
+def assert_owner_key(key: Secret) -> None:
     """The owner part takes a managing key (or an older API key). Fails before any call."""
-    kind = key_kind(key)
-    if kind == "agent":
+    kind = _kind_of(key)
+    if kind == "session":
         msg = (
-            "This is an agent credential. Use OneCLI.agent() for the agent part. "
-            "OneCLI(key=...) needs a managing key (oc_key_...)."
+            "This is an agent session's token. Use OneCLI.agent_session() for the "
+            "session's own part. OneCLI(key=...) needs a managing key (oc_key_...)."
         )
         raise OneCLIError(msg)
-    if kind == "connect":
-        msg = (
-            "This is a vault's connect token. It is for the connect command in a sandbox. "
-            "OneCLI(key=...) needs a managing key (oc_key_...)."
-        )
-        raise OneCLIError(msg)
-    if kind == "old-agent":
-        msg = (
-            "This is an old agent token. OneCLI 3.0 no longer accepts it. "
-            "OneCLI(key=...) needs a managing key (oc_key_...)."
-        )
-        raise OneCLIError(msg)
-    if kind == "other":
+    if kind in {"poll", "directory_sync"}:
         msg = "This token is not a key. OneCLI(key=...) needs a managing key (oc_key_...)."
         raise OneCLIError(msg)
 
 
-def assert_connect_token(token: str) -> None:
-    """OneCLI.connect takes a vault's connect token only. Fails before any call."""
-    if key_kind(token) != "connect" or not _TOKEN_RE.fullmatch(token):
-        msg = "OneCLI.connect needs a vault's connect token (oc_connect_...)."
-        raise OneCLIError(msg)
-
-
-def assert_agent_credential(credential: str) -> None:
-    """The agent part takes an agent credential only. Fails before any call."""
-    if credential == "":
+def assert_session_token(token: Secret) -> None:
+    """The session's own part takes an agent session's token only. Fails before any call."""
+    if not token:
         msg = (
-            "No agent credential: pass one to OneCLI.agent(credential=...) "
-            "or set ONECLI_AGENT_CREDENTIAL."
+            "No agent session token: pass one to OneCLI.agent_session(token=...) "
+            "or set ONECLI_AGENT_TOKEN."
         )
         raise OneCLIError(msg)
-    if key_kind(credential) != "agent":
+    if _kind_of(token) != "session":
         msg = (
-            "OneCLI.agent() needs an agent credential (oc_agent_...). "
+            "OneCLI.agent_session() needs an agent session's token (oc_agent_...). "
             "For a managing key use OneCLI(key=...)."
         )
         raise OneCLIError(msg)
-    if not _TOKEN_RE.fullmatch(credential):
-        msg = "The agent credential has characters a credential never has."
+    # The value is under no name here: the pattern reads it straight from the Secret.
+    if not _TOKEN_RE.fullmatch(token.reveal()):
+        msg = "The agent session token has characters a token never has."
         raise OneCLIError(msg)

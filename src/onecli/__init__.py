@@ -1,53 +1,50 @@
 """The OneCLI SDK for Python.
 
 ``OneCLI`` (and ``AsyncOneCLI``) is the owner part, made with a managing key:
-it manages vaults, their items, agents and approvals. ``OneCLI.agent()`` is
-the agent part, made with an agent's credential: it sees the items of its own
-vault, never a value. ``OneCLI.connect()`` connects an agent with a vault's
-connect token, and ``OneCLI.sign_up()`` asks a person to connect one, with no
-key at all.
+it manages vaults, their services, agent sessions, access requests and
+approvals. ``OneCLI.agent_session()`` is an agent session's own part, made
+with the session's token: it sees the services the session was given, never a
+value, and asks a person for more. ``OneCLI.request_session()`` asks a person
+to start a session, with no key at all.
 
-The API's shapes are in :mod:`onecli.types`; the gateway's error bodies are in
+The API's shapes are in :mod:`onecli.types`. The gateway's error bodies are in
 :mod:`onecli.gateway`.
 """
 
 from onecli import gateway, types
-from onecli._async._client import AsyncOneCLI, AsyncOneCLIAgent
-from onecli._async._connected_agent import AsyncConnectedAgent
+from onecli._async._agent_session import AsyncAgentSession, AsyncSandboxSession
+from onecli._async._client import AsyncOneCLI, AsyncOneCLIAgentSession
 from onecli._async._resources import (
+    AsyncAccessRequests,
     AsyncActivities,
-    AsyncAgents,
+    AsyncAgentSessions,
     AsyncApprovals,
-    AsyncConnectTokens,
-    AsyncItems,
     AsyncKeys,
-    AsyncOneUseConnectTokens,
     AsyncOrgRules,
+    AsyncServices,
     AsyncVaults,
 )
-from onecli._async._signup import AsyncAgentSignup
+from onecli._async._session_request import AsyncAgentSessionRequest
 from onecli._errors import OneCLIApiError, OneCLIError, OneCLIRequestError
-from onecli._keys import AGENT_PREFIX, CONNECT_PREFIX, MANAGING_PREFIX
-from onecli._sandbox_agent import SandboxAgent
-from onecli._sync._client import OneCLI, OneCLIAgent
-from onecli._sync._connected_agent import ConnectedAgent
+from onecli._sync._agent_session import AgentSession, SandboxSession
+from onecli._sync._client import OneCLI, OneCLIAgentSession
 from onecli._sync._resources import (
+    AccessRequests,
     Activities,
-    Agents,
+    AgentSessions,
     Approvals,
-    ConnectTokens,
-    Items,
     Keys,
-    OneUseConnectTokens,
     OrgRules,
+    Services,
     Vaults,
 )
-from onecli._sync._signup import AgentSignup
+from onecli._sync._session_request import AgentSessionRequest
+from onecli._tokens import TOKEN_PREFIXES
 from onecli._version import SDK_VERSION
 from onecli._wire import CLIENT_HEADER, NOT_GIVEN, NotGiven, ResponseHook, ResponseInfo
 from onecli.gateway import (
-    CONNECTION_ID_HEADER,
-    CONNECTIONS_HEADER,
+    SERVICE_ID_HEADER,
+    SERVICES_HEADER,
     GatewayError,
     parse_gateway_error,
 )
@@ -55,47 +52,44 @@ from onecli.gateway import (
 __version__ = SDK_VERSION
 
 __all__ = [
-    "AGENT_PREFIX",
     "CLIENT_HEADER",
-    "CONNECTIONS_HEADER",
-    "CONNECTION_ID_HEADER",
-    "CONNECT_PREFIX",
-    "MANAGING_PREFIX",
     "NOT_GIVEN",
     "SDK_VERSION",
+    "SERVICES_HEADER",
+    "SERVICE_ID_HEADER",
+    "TOKEN_PREFIXES",
+    "AccessRequests",
     "Activities",
-    "AgentSignup",
-    "Agents",
+    "AgentSession",
+    "AgentSessionRequest",
+    "AgentSessions",
     "Approvals",
+    "AsyncAccessRequests",
     "AsyncActivities",
-    "AsyncAgentSignup",
-    "AsyncAgents",
+    "AsyncAgentSession",
+    "AsyncAgentSessionRequest",
+    "AsyncAgentSessions",
     "AsyncApprovals",
-    "AsyncConnectTokens",
-    "AsyncConnectedAgent",
-    "AsyncItems",
     "AsyncKeys",
     "AsyncOneCLI",
-    "AsyncOneCLIAgent",
-    "AsyncOneUseConnectTokens",
+    "AsyncOneCLIAgentSession",
     "AsyncOrgRules",
+    "AsyncSandboxSession",
+    "AsyncServices",
     "AsyncVaults",
-    "ConnectTokens",
-    "ConnectedAgent",
     "GatewayError",
-    "Items",
     "Keys",
     "NotGiven",
     "OneCLI",
-    "OneCLIAgent",
+    "OneCLIAgentSession",
     "OneCLIApiError",
     "OneCLIError",
     "OneCLIRequestError",
-    "OneUseConnectTokens",
     "OrgRules",
     "ResponseHook",
     "ResponseInfo",
-    "SandboxAgent",
+    "SandboxSession",
+    "Services",
     "Vaults",
     "__version__",
     "gateway",
