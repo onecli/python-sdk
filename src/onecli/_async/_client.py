@@ -108,7 +108,39 @@ def _held(given: str | None, variable: str) -> tuple[Secret, str | None]:
     return Secret(blank_is_empty(_setting(given, _env(variable), default=""))), None
 
 
-class AsyncOneCLIAgentSession:
+class _AsyncPart:
+    """What every part shares: its transport, how it closes and how it prints."""
+
+    _http: AsyncHttp
+    _holds: ClassVar[str] = "key"
+    """What the part was made with, for the words of a refused pickle."""
+
+    async def aclose(self) -> None:
+        """Close the connection pool, unless you gave it."""
+        await self._http.aclose()
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        await self.aclose()
+
+    def __repr__(self) -> str:
+        # Read with a default: a traceback can print a client whose making was refused.
+        http: AsyncHttp | None = getattr(self, "_http", None)
+        return f"{type(self).__name__}(url={None if http is None else http.base_url!r})"
+
+    def __reduce__(self) -> NoReturn:
+        msg = f"A OneCLI client cannot be pickled: it holds a {self._holds}."
+        raise TypeError(msg)
+
+
+class AsyncOneCLIAgentSession(_AsyncPart):
     """An agent session's own part: what an agent can do with its session's token.
 
     It sees the services the session was given, never a value. It can ask a
@@ -116,6 +148,8 @@ class AsyncOneCLIAgentSession:
     can never start, change or extend a session. Close it with ``aclose()``
     or ``async with`` when done: closing does not end the session.
     """
+
+    _holds: ClassVar[str] = "token"
 
     def __init__(
         self,
@@ -421,32 +455,8 @@ class AsyncOneCLIAgentSession:
             await async_end_own_session(self._http, timeout=timeout, max_retries=max_retries)
             self._ended = True
 
-    async def aclose(self) -> None:
-        """Close the connection pool, unless you gave it. The session is not ended."""
-        await self._http.aclose()
 
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        await self.aclose()
-
-    def __repr__(self) -> str:
-        # Read with a default: a traceback can print a client whose making was refused.
-        http: AsyncHttp | None = getattr(self, "_http", None)
-        return f"{type(self).__name__}(url={None if http is None else http.base_url!r})"
-
-    def __reduce__(self) -> NoReturn:
-        msg = "A OneCLI client cannot be pickled: it holds a token."
-        raise TypeError(msg)
-
-
-class AsyncOneCLIIdentity:
+class AsyncOneCLIIdentity(_AsyncPart):
     """The identity part: what code can do with an identity's auth key.
 
     It starts agent sessions on the vaults its identity reaches, and reads,
@@ -513,32 +523,8 @@ class AsyncOneCLIIdentity:
         )
         return decode(IdentitySelf, data)
 
-    async def aclose(self) -> None:
-        """Close the connection pool, unless you gave it."""
-        await self._http.aclose()
 
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        await self.aclose()
-
-    def __repr__(self) -> str:
-        # Read with a default: a traceback can print a client whose making was refused.
-        http: AsyncHttp | None = getattr(self, "_http", None)
-        return f"{type(self).__name__}(url={None if http is None else http.base_url!r})"
-
-    def __reduce__(self) -> NoReturn:
-        msg = "A OneCLI client cannot be pickled: it holds a key."
-        raise TypeError(msg)
-
-
-class AsyncOneCLI:
+class AsyncOneCLI(_AsyncPart):
     """The owner part: made with a managing key.
 
     It manages vaults, their services, identities and their auth keys, agent
@@ -696,27 +682,3 @@ class AsyncOneCLI:
             "GET", "/v2/health", anonymous=True, timeout=timeout, max_retries=max_retries
         )
         return decode(Health, data)
-
-    async def aclose(self) -> None:
-        """Close the connection pool, unless you gave it."""
-        await self._http.aclose()
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        await self.aclose()
-
-    def __repr__(self) -> str:
-        # Read with a default: a traceback can print a client whose making was refused.
-        http: AsyncHttp | None = getattr(self, "_http", None)
-        return f"{type(self).__name__}(url={None if http is None else http.base_url!r})"
-
-    def __reduce__(self) -> NoReturn:
-        msg = "A OneCLI client cannot be pickled: it holds a key."
-        raise TypeError(msg)

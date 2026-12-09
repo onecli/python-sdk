@@ -109,7 +109,39 @@ def _held(given: str | None, variable: str) -> tuple[Secret, str | None]:
     return Secret(blank_is_empty(_setting(given, _env(variable), default=""))), None
 
 
-class OneCLIAgentSession:
+class _AsyncPart:
+    """What every part shares: its transport, how it closes and how it prints."""
+
+    _http: Http
+    _holds: ClassVar[str] = "key"
+    """What the part was made with, for the words of a refused pickle."""
+
+    def close(self) -> None:
+        """Close the connection pool, unless you gave it."""
+        self._http.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def __repr__(self) -> str:
+        # Read with a default: a traceback can print a client whose making was refused.
+        http: Http | None = getattr(self, "_http", None)
+        return f"{type(self).__name__}(url={None if http is None else http.base_url!r})"
+
+    def __reduce__(self) -> NoReturn:
+        msg = f"A OneCLI client cannot be pickled: it holds a {self._holds}."
+        raise TypeError(msg)
+
+
+class OneCLIAgentSession(_AsyncPart):
     """An agent session's own part: what an agent can do with its session's token.
 
     It sees the services the session was given, never a value. It can ask a
@@ -117,6 +149,8 @@ class OneCLIAgentSession:
     can never start, change or extend a session. Close it with ``close()``
     or ``with`` when done: closing does not end the session.
     """
+
+    _holds: ClassVar[str] = "token"
 
     def __init__(
         self,
@@ -422,32 +456,8 @@ class OneCLIAgentSession:
             end_own_session(self._http, timeout=timeout, max_retries=max_retries)
             self._ended = True
 
-    def close(self) -> None:
-        """Close the connection pool, unless you gave it. The session is not ended."""
-        self._http.close()
 
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        self.close()
-
-    def __repr__(self) -> str:
-        # Read with a default: a traceback can print a client whose making was refused.
-        http: Http | None = getattr(self, "_http", None)
-        return f"{type(self).__name__}(url={None if http is None else http.base_url!r})"
-
-    def __reduce__(self) -> NoReturn:
-        msg = "A OneCLI client cannot be pickled: it holds a token."
-        raise TypeError(msg)
-
-
-class OneCLIIdentity:
+class OneCLIIdentity(_AsyncPart):
     """The identity part: what code can do with an identity's auth key.
 
     It starts agent sessions on the vaults its identity reaches, and reads,
@@ -510,32 +520,8 @@ class OneCLIIdentity:
         data = self._http.json("GET", "/v2/identity", timeout=timeout, max_retries=max_retries)
         return decode(IdentitySelf, data)
 
-    def close(self) -> None:
-        """Close the connection pool, unless you gave it."""
-        self._http.close()
 
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        self.close()
-
-    def __repr__(self) -> str:
-        # Read with a default: a traceback can print a client whose making was refused.
-        http: Http | None = getattr(self, "_http", None)
-        return f"{type(self).__name__}(url={None if http is None else http.base_url!r})"
-
-    def __reduce__(self) -> NoReturn:
-        msg = "A OneCLI client cannot be pickled: it holds a key."
-        raise TypeError(msg)
-
-
-class OneCLI:
+class OneCLI(_AsyncPart):
     """The owner part: made with a managing key.
 
     It manages vaults, their services, identities and their auth keys, agent
@@ -691,27 +677,3 @@ class OneCLI:
             "GET", "/v2/health", anonymous=True, timeout=timeout, max_retries=max_retries
         )
         return decode(Health, data)
-
-    def close(self) -> None:
-        """Close the connection pool, unless you gave it."""
-        self._http.close()
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        self.close()
-
-    def __repr__(self) -> str:
-        # Read with a default: a traceback can print a client whose making was refused.
-        http: Http | None = getattr(self, "_http", None)
-        return f"{type(self).__name__}(url={None if http is None else http.base_url!r})"
-
-    def __reduce__(self) -> NoReturn:
-        msg = "A OneCLI client cannot be pickled: it holds a key."
-        raise TypeError(msg)
