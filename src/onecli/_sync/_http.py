@@ -1,5 +1,5 @@
 # Made from src/onecli/_async/_http.py by scripts/gen_sync.py. Do not edit.
-"""The transport both parts share: one call, tried again when that is safe."""
+"""The transport every part shares: one call, tried again when that is safe."""
 
 from __future__ import annotations
 
@@ -115,7 +115,7 @@ def _with_key(
 
 
 class Http:
-    """The transport shared by both parts.
+    """The transport shared by every part.
 
     It holds the bearer in a private slot, so the key or token never shows in
     repr, vars or an error message.

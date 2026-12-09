@@ -5,7 +5,7 @@ from __future__ import annotations
 import onecli
 from onecli import gateway
 
-# Both parts, their sync and async forms, what they return, the errors, and the
+# The three parts, their sync and async forms, what they return, the errors, and the
 # few constants a caller needs.
 EXPORTS = [
     "CLIENT_HEADER",
@@ -20,32 +20,43 @@ EXPORTS = [
     "AgentSessionRequest",
     "AgentSessions",
     "Approvals",
+    "AuthKeys",
     "AsyncAccessRequests",
     "AsyncActivities",
     "AsyncAgentSession",
     "AsyncAgentSessionRequest",
     "AsyncAgentSessions",
     "AsyncApprovals",
+    "AsyncAuthKeys",
+    "AsyncIdentities",
     "AsyncKeys",
     "AsyncOneCLI",
     "AsyncOneCLIAgentSession",
+    "AsyncOneCLIIdentity",
     "AsyncOrgRules",
     "AsyncSandboxSession",
+    "AsyncServiceReads",
     "AsyncServices",
+    "AsyncVaultReads",
     "AsyncVaults",
+    "CreatedAuthKey",
     "GatewayError",
+    "Identities",
     "Keys",
     "NotGiven",
     "OneCLI",
     "OneCLIAgentSession",
     "OneCLIApiError",
     "OneCLIError",
+    "OneCLIIdentity",
     "OneCLIRequestError",
     "OrgRules",
     "ResponseHook",
     "ResponseInfo",
     "SandboxSession",
+    "ServiceReads",
     "Services",
+    "VaultReads",
     "Vaults",
     "__version__",
     "gateway",
@@ -66,7 +77,7 @@ def test_every_exported_name_is_there() -> None:
 
 def test_every_sync_class_has_its_async_twin_with_the_same_public_names() -> None:
     twins = [name for name in EXPORTS if f"Async{name}" in EXPORTS]
-    assert len(twins) == 13
+    assert len(twins) == 18
 
     def public(cls: object) -> list[str]:
         return sorted(name for name in dir(cls) if not name.startswith("_"))

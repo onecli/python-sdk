@@ -54,6 +54,13 @@ class TestRedact:
         )
         with pytest.raises(OneCLIError, match=r"needs a managing key \(oc_key_\.\.\.\)\.$"):
             AsyncOneCLI(key="oc_poll_abc", url="https://api.test")
+        with pytest.raises(OneCLIError, match=r"needs a managing key \(oc_key_\.\.\.\)\.$"):
+            AsyncOneCLI(key="oc_auth_abcdefgh", url="https://api.test")
+        for wrong in ("not-a-key", "oc_agent_abcdefgh"):
+            with pytest.raises(OneCLIError) as refused:
+                AsyncOneCLI.identity(auth_key=wrong, url="https://api.test")
+            assert "an identity's auth key (oc_auth_...)" in str(refused.value)
+            assert "[redacted]" not in str(refused.value)
 
     @pytest.mark.parametrize("start", ["oc", "oc_org"])
     def test_removes_an_older_api_key_which_the_server_still_takes(self, start: str) -> None:
@@ -67,9 +74,10 @@ class TestRedact:
         )
 
     def test_the_list_of_prefixes_is_the_one_key_kind_reads(self) -> None:
-        # The same four kinds as node-sdk's TOKEN_PREFIXES, with Python's spelling.
+        # The same five kinds as node-sdk's TOKEN_PREFIXES, with Python's spelling.
         assert dict(TOKEN_PREFIXES) == {
             "managing": "oc_key_",
+            "auth_key": "oc_auth_",
             "session": "oc_agent_",
             "poll": "oc_poll_",
             "directory_sync": "oc_scim_",
@@ -86,7 +94,7 @@ class TestRedact:
     def test_the_list_has_every_prefix_the_api_description_names(self) -> None:
         # The description writes a token's shape as its prefix and three dots.
         named = set(re.findall(r"(?<![A-Za-z0-9_])([a-z]+_[a-z]+_)\.\.\.", SPEC.read_text("utf-8")))
-        assert {"oc_key_", "oc_agent_"} <= named
+        assert {"oc_key_", "oc_agent_", "oc_auth_"} <= named
         assert sorted(named - set(TOKEN_PREFIXES.values())) == []
 
     def test_user_info_is_hidden_whatever_stands_before_the_scheme(self) -> None:
@@ -140,6 +148,9 @@ class TestRedact:
             ("oc_agent_", "oc_agent_"),
             ("oc_agent_.x", "oc_agent_.x"),
             ("oc_agent_x.y", "[redacted].y"),
+            ("oc_auth_", "oc_auth_"),
+            ("oc_auth_x", "[redacted]"),
+            ("oc_auth_abcdefghijkl_0123456789", "[redacted]"),
             ("oc_key_abcde", "[redacted]"),
             ("xoc_key_abcdef", "xoc_key_abcdef"),
             ("-oc_key_abcdef", "-[redacted]"),
@@ -172,7 +183,7 @@ class TestRedact:
             ApiErrorDetail(field="x", issue="y", message="got [redacted]")
         ]
 
-    @pytest.mark.parametrize("key", ["oc_poll_abc", "oc_scim_abc"])
+    @pytest.mark.parametrize("key", ["oc_poll_abc", "oc_scim_abc", "oc_auth_abc"])
     def test_the_owner_part_refuses(self, key: str) -> None:
         with pytest.raises(OneCLIError, match="managing key"):
             AsyncOneCLI(key=key)
@@ -183,6 +194,7 @@ class TestRedact:
     [
         ("", "none"),
         ("oc_agent_x", "session"),
+        ("oc_auth_x", "auth_key"),
         ("oc_poll_x", "poll"),
         ("oc_scim_x", "directory_sync"),
         ("oc_key_x", "managing"),

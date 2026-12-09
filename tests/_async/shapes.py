@@ -14,22 +14,31 @@ Where the types differ from node-sdk's:
   spell it out: it has three.
 - node-sdk's "keep code written for 4.0 compiling" checks have no Python twin:
   the Python SDK starts at 0.1.0, with no ``VaultDetail``.
+- What ``create`` takes on each part is the type in the brackets of
+  ``AgentSessions``: ``Literal[True]`` where a start may name no vault. Node
+  writes the input's own type there, and Python has no such type: the input
+  is keywords.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, assert_type
+from typing import TYPE_CHECKING, Literal, assert_type
 
 from onecli import (
     AsyncAgentSession,
     AsyncAgentSessionRequest,
+    AsyncAgentSessions,
     AsyncOneCLI,
     AsyncSandboxSession,
+    CreatedAuthKey,
 )
 from onecli.types import (
     AccessRequest,
     AgentSessionDetails,
     AgentSessionSummary,
+    AuthKey,
+    Identity,
+    IdentitySelf,
     OwnService,
     Page,
     Service,
@@ -40,7 +49,7 @@ from onecli.types import (
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from onecli import AsyncOneCLIAgentSession
+    from onecli import AsyncOneCLIAgentSession, AsyncOneCLIIdentity
 
 
 async def shapes(onecli: AsyncOneCLI) -> None:
@@ -55,9 +64,9 @@ async def shapes(onecli: AsyncOneCLI) -> None:
     await create(vault_id="v1")  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
     await create(vault_name="Production", name="bot")  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
     # None is not a way to say "all" either.
-    await create(vault_id="v1", services=None)  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-argument-type]
+    await create(vault_id="v1", services=None)  # pyright: ignore[reportArgumentType]  # ty: ignore[no-matching-overload]
     # A vault is required.
-    await create(services="all")  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
+    await create(services="all")  # pyright: ignore[reportCallIssue]  # ty: ignore[invalid-argument-type]
     # Not both a vault_id and a vault_name.
     await create(vault_id="v1", vault_name="Production", services="all")  # pyright: ignore[reportCallIssue, reportArgumentType]  # ty: ignore[no-matching-overload]
 
@@ -66,7 +75,7 @@ async def shapes(onecli: AsyncOneCLI) -> None:
     await create(vault_id="v1", services="all", expires_at="2026-12-24T00:00:00Z")
     await create(vault_id="v1", services="all", no_expiry=True)
     # ttl_seconds is a number.
-    await create(vault_id="v1", services="all", ttl_seconds="600")  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-argument-type]
+    await create(vault_id="v1", services="all", ttl_seconds="600")  # pyright: ignore[reportArgumentType]  # ty: ignore[no-matching-overload]
 
     # The labels.
     await create(
@@ -181,3 +190,66 @@ async def request_and_sandbox(me: AsyncOneCLIAgentSession) -> None:
     await me.request("github")  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
     assert_type(await me.wait_for_request("r1", timeout_seconds=60), AccessRequest)
     assert_type(await me.end(), None)
+
+
+async def identities_and_auth_keys(onecli: AsyncOneCLI) -> None:
+    """The owner part makes identities and their auth keys."""
+    identities = onecli.identities
+    assert_type(await identities.list("v1", kind="computer", limit=5), Page[Identity])
+    assert_type(await identities.create("v1", name="ci", description="d"), Identity)
+    assert_type(await identities.update("d1", description=None, paused=True), Identity)
+    assert_type(await identities.delete("d1"), None)
+    # A list is of a vault's identities or of computers, nothing else.
+    await identities.list("v1", kind="person")  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-argument-type]
+    # No route makes a computer: an identity made here belongs to the vault.
+    await identities.create("v1", name="ci", kind="computer")  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
+
+    keys = onecli.auth_keys
+    assert_type(await keys.list("d1"), Page[AuthKey])
+    made = await keys.create("d1", name="runner", expires_in_days=30)
+    assert_type(made, CreatedAuthKey)
+    assert_type(made.key, str)
+    assert_type(made.expires_at, str)
+    assert_type(await keys.revoke("d1", "k1", end_sessions=True), None)
+    # The call is sent once, so it takes no key that would let it be sent again.
+    await keys.create("d1", name="runner", idempotency_key="k")  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
+    # A key always has a name.
+    await keys.create("d1")  # pyright: ignore[reportCallIssue]  # ty: ignore[missing-argument]
+    assert_type(await onecli.keys.revoke("k1", revoke_auth_keys=True), None)
+    await onecli.agent_sessions.list(identity="d1")
+
+
+async def identity_part(me: AsyncOneCLIIdentity, onecli: AsyncOneCLI) -> None:
+    """The identity part starts sessions, reads its vaults and manages nothing."""
+    assert_type(await me.me(), IdentitySelf)
+    assert_type(me.agent_sessions, AsyncAgentSessions[Literal[True]])
+    owners: AsyncAgentSessions = onecli.agent_sessions
+    assert_type(owners, AsyncAgentSessions[Literal[False]])
+
+    # A vault's identity has one vault, so a start may name none. A computer names one.
+    start = me.agent_sessions.create
+    assert_type(await start(services="all"), AsyncAgentSession)
+    assert_type(await start(vault_id="v1", services=["svc1"]), AsyncAgentSession)
+    assert_type(await start(vault_name="Production", services="all"), AsyncAgentSession)
+    # Not both, here too.
+    await start(vault_id="v1", vault_name="Production", services="all")  # pyright: ignore[reportCallIssue, reportArgumentType]  # ty: ignore[no-matching-overload]
+    # services is required on every part.
+    await start()  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
+    # The rest of agent sessions is the owner part's.
+    assert_type(await me.agent_sessions.extend("s1", ttl_seconds=600), AgentSessionDetails)
+    assert_type(await me.agent_sessions.end("s1"), None)
+
+    # The reads of vaults and services, and none of the writes.
+    assert_type(await me.vaults.list(q="pr"), Page[Vault])
+    assert_type(await me.vaults.get_by_name("Production"), Vault)
+    assert_type(await me.vaults.sources("v1"), Page[Source])
+    assert_type(await me.services.list("v1"), Page[Service])
+    await me.vaults.create(name="Prod")  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]  # ty: ignore[missing-attribute]
+    await me.vaults.delete("v1")  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]  # ty: ignore[missing-attribute]
+    await me.services.get("i1")  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]  # ty: ignore[missing-attribute]
+    await me.services.set_value("i1", "made-up-value", if_match=1)  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]  # ty: ignore[missing-attribute]
+    # Nothing that manages, and nothing a session's own token does.
+    _ = me.keys  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # ty: ignore[missing-attribute]
+    _ = me.identities  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # ty: ignore[missing-attribute]
+    _ = me.auth_keys  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # ty: ignore[missing-attribute]
+    _ = me.sandbox  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # ty: ignore[missing-attribute]

@@ -11,8 +11,9 @@ ONECLI_LIVE_KEY_OTHER, a managing key of another organization, to prove it
 cannot see what this test makes. A case that needs a key that is not set is
 skipped, never run with another key.
 
-It makes one vault, two API key services and two agent sessions, and ends or
-deletes them all when the module ends. Run::
+It makes one vault, two API key services, two agent sessions and one identity
+with one auth key, and ends or deletes them all. The identity part has cases
+of its own in ``test_live_identity.py``, for an auth key you hold. Run::
 
     ONECLI_LIVE_URL=... ONECLI_LIVE_KEY=... uv run pytest tests/live --no-cov
 
@@ -36,11 +37,19 @@ import httpx2
 import pytest
 from pydantic_core import to_jsonable_python
 
-from onecli import AgentSession, OneCLI, OneCLIApiError, OneCLIError, SandboxSession
+from onecli import (
+    AgentSession,
+    CreatedAuthKey,
+    OneCLI,
+    OneCLIApiError,
+    OneCLIError,
+    SandboxSession,
+)
 from onecli.types import (
     AccessRequest,
     AccessRequestStatus,
     HeaderInjection,
+    Identity,
     Service,
     SessionCheck,
     Vault,
@@ -177,6 +186,15 @@ def made(oc: OneCLI) -> Iterator[Made]:
         assert [v.id for v in oc.vaults.iterate(q=made.tag)] == []
         made.cleanup.append(f"vault {vault.id}: 404, none named {made.tag} left")
     print("live cleanup:\n  " + "\n  ".join(made.cleanup))  # noqa: T201 - the report of the run
+
+
+def make_vault_with(raw: httpx2.Client, bearer: str) -> httpx2.Response:
+    """A managing call sent by hand with any bearer: the SDK's identity part has no such call."""
+    return raw.post(
+        f"{URL}/v2/vaults",
+        headers={"Authorization": f"Bearer {bearer}"},
+        json={"name": "sdk-live-never-made"},
+    )
 
 
 def key_service(oc: OneCLI, made: Made, name: str, host: str) -> Service:
@@ -557,6 +575,93 @@ def test_the_lists_filter(oc: OneCLI, made: Made) -> None:
             assert requests("pending") == []
             every = [r.id for r in approver.access_requests.iterate(session=live.id, limit=1)]
             assert sorted(every) == sorted([asked.id, more.id])
+
+
+def use_auth_key(
+    oc: OneCLI, made: Made, raw: httpx2.Client, identity: Identity, auth_key: CreatedAuthKey
+) -> None:
+    """What the identity part does with a new auth key, until the key is revoked."""
+    vault, given, session = made.vault, made.given, made.session
+    assert vault is not None, "setup failed"
+    assert given is not None, "setup failed"
+    assert session is not None, "setup failed"
+    with OneCLI.identity(auth_key=auth_key.key, url=URL) as own:
+        me = own.me()
+        assert (me.identity.id, me.identity.kind) == (identity.id, "vault")
+        assert (me.identity.vault_id, me.identity.can_change) == (vault.id, False)
+        assert (me.auth_key.id, me.auth_key.expires_at) == (auth_key.id, auth_key.expires_at)
+        # It reaches its one vault, and sees names, never a value.
+        assert [v.id for v in own.vaults.list().data] == [vault.id]
+        assert f"live-test-value-{made.tag}" not in as_json(own.services.list(vault.id).data)
+        # A managing call answers 403 and says why.
+        refused = make_vault_with(raw, auth_key.key)
+        assert refused.status_code == FORBIDDEN
+        assert "identity_not_allowed" in refused.text
+
+        # No vault named: the identity has one.
+        started = own.agent_sessions.create(
+            services=[given.id], name=f"{made.tag}-by-identity", ttl_seconds=600
+        )
+        try:
+            assert started.vault_id == vault.id
+            starter = started.started_by
+            assert starter is not None
+            assert (starter.via, starter.person) == ("identity", None)
+            assert starter.identity is not None
+            assert (starter.identity.id, starter.identity.kind) == (identity.id, "vault")
+            # It lists only what it started, and the owner finds those by the identity.
+            assert [s.id for s in own.agent_sessions.list().data] == [started.id]
+            found = oc.agent_sessions.list(identity=identity.id).data
+            assert [s.id for s in found] == [started.id]
+            assert status_of(lambda: own.agent_sessions.get(session.id)) == NOT_FOUND
+
+            # Revoked: the key answers 401 at once, and the session it started keeps running.
+            oc.auth_keys.revoke(identity.id, auth_key.id)
+            assert status_of(own.me) == UNAUTHENTICATED
+            assert oc.agent_sessions.get(started.id).status == "live"
+            assert oc.auth_keys.list(identity.id).data == []
+        finally:
+            quietly(lambda: oc.agent_sessions.end(started.id))
+
+
+def test_makes_an_identity_and_an_auth_key_starts_a_session_with_it_and_a_revoked_key_is_401(
+    oc: OneCLI, made: Made, raw: httpx2.Client
+) -> None:
+    vault = made.vault
+    assert vault is not None, "setup failed"
+    identity = oc.identities.create(
+        vault.id, name=f"{made.tag}-identity", description="Made by the SDK's live test."
+    )
+    try:
+        assert (identity.kind, identity.vault_id, identity.owner) == ("vault", vault.id, None)
+        assert (identity.paused, identity.auth_key_count) == (False, 0)
+        assert [i.id for i in oc.identities.list(vault.id).data] == [identity.id]
+        computers = oc.identities.list(vault.id, kind="computer").data
+        assert identity.id not in [i.id for i in computers]
+
+        auth_key = oc.auth_keys.create(identity.id, name=f"{made.tag}-key", expires_in_days=1)
+        assert type(auth_key) is CreatedAuthKey
+        assert auth_key.key not in f"{auth_key!r} {auth_key}"
+        # The list never shows the key itself.
+        listed = oc.auth_keys.list(identity.id).data
+        assert [k.id for k in listed] == [auth_key.id]
+        assert auth_key.key not in as_json(listed)
+        # A second key of the same name is refused while the first one lives.
+        with pytest.raises(OneCLIApiError) as taken:
+            oc.auth_keys.create(identity.id, name=f"{made.tag}-key")
+        assert taken.value.status_code == CONFLICT
+        assert taken.value.details[0].issue == "name_taken"
+
+        # The owner part refuses the auth key before any call.
+        with pytest.raises(OneCLIError, match=r"OneCLI\.identity\(\)"):
+            OneCLI(key=auth_key.key, url=URL)
+
+        use_auth_key(oc, made, raw, identity, auth_key)
+    finally:
+        # Deleting the identity revokes its keys and ends its sessions.
+        quietly(lambda: oc.identities.delete(identity.id))
+        assert status_of(lambda: oc.identities.get(identity.id)) == NOT_FOUND
+        made.cleanup.append(f"identity {identity.id}: 404")
 
 
 @pytest.mark.skipif(not OTHER_KEY, reason="set ONECLI_LIVE_KEY_OTHER to run it")
