@@ -406,9 +406,11 @@ class AppServiceCreate(Model):
 
 class AppTarget(Model):
     connection_scope: Annotated[
-        Annotated[Literal["organization", "workspace"], OpenEnum] | None,
-        Field(alias="connectionScope"),
+        Annotated[Literal["organization", "vault"], OpenEnum] | None, Field(alias="connectionScope")
     ] = None
+    """
+    The level the target reaches: the organization's services, or the vault's.
+    """
     kind: Literal["app"] = "app"
     provider: str
     tools: list[str] | None = None
@@ -908,7 +910,7 @@ class OrgAppDependents(Model):
     """
 
     org_connections: Annotated[int, Field(alias="orgConnections")]
-    workspace_connections: Annotated[int, Field(alias="workspaceConnections")]
+    vault_connections: Annotated[int, Field(alias="vaultConnections")]
 
 
 class OrgAppField(Model):
@@ -1019,9 +1021,11 @@ class OrgRule(Model):
 
 class OrgRuleAppTarget(Model):
     connection_scope: Annotated[
-        Annotated[Literal["organization", "workspace"], OpenEnum] | None,
-        Field(alias="connectionScope"),
+        Annotated[Literal["organization", "vault"], OpenEnum] | None, Field(alias="connectionScope")
     ]
+    """
+    The level the target reaches: the organization's services, or the vault's.
+    """
     kind: Literal["app"] = "app"
     provider: str
     tools: list[str]
@@ -1077,8 +1081,11 @@ class OrgRuleSecretTarget(Model):
     kind: Literal["secret"] = "secret"
     secret_id: Annotated[str | None, Field(alias="secretId")]
     secret_scope: Annotated[
-        Annotated[Literal["organization", "workspace"], OpenEnum] | None, Field(alias="secretScope")
+        Annotated[Literal["organization", "vault"], OpenEnum] | None, Field(alias="secretScope")
     ]
+    """
+    The level the target reaches: the organization's services, or the vault's.
+    """
 
 
 class OrgRuleUpdate(Model):
@@ -1197,8 +1204,11 @@ class SecretTarget(Model):
     kind: Literal["secret"] = "secret"
     secret_id: Annotated[str | None, Field(alias="secretId")] = None
     secret_scope: Annotated[
-        Annotated[Literal["organization", "workspace"], OpenEnum] | None, Field(alias="secretScope")
+        Annotated[Literal["organization", "vault"], OpenEnum] | None, Field(alias="secretScope")
     ] = None
+    """
+    The level the target reaches: the organization's services, or the vault's.
+    """
 
 
 class Service(Model):
