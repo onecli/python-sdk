@@ -2,11 +2,11 @@
 
 ``OneCLI`` (and ``AsyncOneCLI``) is the owner part, made with a managing key:
 it manages vaults, their services, machines and their auth keys, agent
-sessions, access requests and approvals. ``OneCLI.identity()`` is the identity
+sessions and approvals. ``OneCLI.identity()`` is the identity
 part, made with a machine's auth key or a device key: it starts agent
 sessions and can manage nothing. ``OneCLI.agent_session()`` is an agent
 session's own part, made with the session's token: it sees the services the
-session was given, never a value, and asks a person for more.
+session was given, never a value.
 ``OneCLI.request_session()`` asks a person to start a session, with no key at
 all.
 
@@ -18,7 +18,6 @@ from onecli import gateway, types
 from onecli._async._agent_session import AsyncAgentSession, AsyncSandboxSession
 from onecli._async._client import AsyncOneCLI, AsyncOneCLIAgentSession, AsyncOneCLIIdentity
 from onecli._async._resources import (
-    AsyncAccessRequests,
     AsyncActivities,
     AsyncAgentSessions,
     AsyncApprovals,
@@ -37,7 +36,6 @@ from onecli._errors import OneCLIApiError, OneCLIError, OneCLIRequestError
 from onecli._sync._agent_session import AgentSession, SandboxSession
 from onecli._sync._client import OneCLI, OneCLIAgentSession, OneCLIIdentity
 from onecli._sync._resources import (
-    AccessRequests,
     Activities,
     AgentSessions,
     Approvals,
@@ -70,13 +68,11 @@ __all__ = [
     "SERVICES_HEADER",
     "SERVICE_ID_HEADER",
     "TOKEN_PREFIXES",
-    "AccessRequests",
     "Activities",
     "AgentSession",
     "AgentSessionRequest",
     "AgentSessions",
     "Approvals",
-    "AsyncAccessRequests",
     "AsyncActivities",
     "AsyncAgentSession",
     "AsyncAgentSessionRequest",

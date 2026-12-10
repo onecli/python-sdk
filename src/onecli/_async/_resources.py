@@ -1,7 +1,7 @@
 """The resources of the owner part and of the identity part.
 
-Vaults, services, agent sessions, access requests, approvals, keys, machines
-and their auth keys, rules and activity. The identity part has the reads of
+Vaults, services, agent sessions, approvals, keys, machines and their
+auth keys, rules and activity. The identity part has the reads of
 vaults and services, and agent sessions.
 """
 
@@ -22,8 +22,6 @@ from onecli._lifetime import iso_datetime, lifetime_fields
 from onecli._session_env import DEFAULT_HOME, check_home
 from onecli._wire import NOT_GIVEN, HiddenBody, NotGiven, Secret, decode, seg, to_wire
 from onecli.types import (
-    AccessRequest,
-    AccessRequestStatus,
     Activity,
     ActivityResult,
     AgentSessionDetails,
@@ -65,7 +63,6 @@ if TYPE_CHECKING:
     from onecli._async._io import PageLoader
 
 __all__ = [
-    "AsyncAccessRequests",
     "AsyncActivities",
     "AsyncAgentSessions",
     "AsyncApprovals",
@@ -1104,128 +1101,6 @@ class AsyncAgentSessions(Generic[_VaultOptionalT]):
             timeout=timeout,
             max_retries=max_retries,
         )
-
-
-class AsyncAccessRequests:
-    """Access requests: a live session asks a person for one more service, or more time."""
-
-    def __init__(self, http: AsyncHttp) -> None:
-        self._http = http
-
-    async def list(
-        self,
-        *,
-        vault: str | None = None,
-        session: str | None = None,
-        status: AccessRequestStatus | None = None,
-        limit: int | None = None,
-        cursor: str | None = None,
-        timeout: float | None = None,
-        max_retries: int | None = None,
-    ) -> Page[AccessRequest]:
-        """One page of what agent sessions asked for, on the vaults you can use.
-
-        ``vault``: only requests on this vault. ``session``: only what this
-        session asked for. ``status``: only requests in this state, and
-        ``"pending"`` gives the ones that wait for an answer. Left out: every
-        state. A key needs the ``approve`` permission: one with ``manage``
-        alone gets 403, and so does a machine's auth key. What an agent can
-        reach never sees or answers what waits on a person.
-        """
-        data = await self._http.json(
-            "GET",
-            "/v2/access-requests",
-            query={
-                "vault": vault,
-                "session": session,
-                "status": status,
-                "limit": limit,
-                "cursor": cursor,
-            },
-            timeout=timeout,
-            max_retries=max_retries,
-        )
-        return decode(Page[AccessRequest], data)
-
-    def iterate(
-        self,
-        *,
-        vault: str | None = None,
-        session: str | None = None,
-        status: AccessRequestStatus | None = None,
-        limit: int | None = None,
-        timeout: float | None = None,
-        max_retries: int | None = None,
-    ) -> AsyncIterator[AccessRequest]:
-        """Every request, page by page. The filters are ``list``'s."""
-
-        async def load(cursor: str | None) -> Page[AccessRequest]:
-            return await self.list(
-                vault=vault,
-                session=session,
-                status=status,
-                limit=limit,
-                cursor=cursor,
-                timeout=timeout,
-                max_retries=max_retries,
-            )
-
-        return async_paginate(load)
-
-    async def get(
-        self, request_id: str, *, timeout: float | None = None, max_retries: int | None = None
-    ) -> AccessRequest:
-        """One access request, with its state."""
-        data = await self._http.json(
-            "GET",
-            f"/v2/access-requests/{seg(request_id)}",
-            timeout=timeout,
-            max_retries=max_retries,
-        )
-        return decode(AccessRequest, data)
-
-    async def allow(
-        self,
-        request_id: str,
-        *,
-        service_id: str | None = None,
-        timeout: float | None = None,
-        max_retries: int | None = None,
-    ) -> AccessRequest:
-        """Allow a request: the service joins the session, or its end date moves.
-
-        ``service_id`` names the service to give, for a request that asked for
-        an app or a host the vault had nothing for. A key needs the
-        ``approve`` permission. A session that is over answers 409, and so does a
-        request that was already answered or expired. One case is not a 409:
-        the same decision sent again by the same person (a call whose answer
-        was lost) answers the request as it is, and nothing is decided twice.
-        """
-        data = await self._http.json(
-            "PATCH",
-            f"/v2/access-requests/{seg(request_id)}",
-            body=_body(decision="allow", serviceId=service_id),
-            timeout=timeout,
-            max_retries=max_retries,
-        )
-        return decode(AccessRequest, data)
-
-    async def deny(
-        self, request_id: str, *, timeout: float | None = None, max_retries: int | None = None
-    ) -> AccessRequest:
-        """Deny a request. A key needs the ``approve`` permission.
-
-        A request that was already answered or expired answers 409. The same
-        decision sent again by the same person answers the request as it is.
-        """
-        data = await self._http.json(
-            "PATCH",
-            f"/v2/access-requests/{seg(request_id)}",
-            body={"decision": "deny"},
-            timeout=timeout,
-            max_retries=max_retries,
-        )
-        return decode(AccessRequest, data)
 
 
 class AsyncKeys:

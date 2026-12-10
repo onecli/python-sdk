@@ -10,64 +10,6 @@ from pydantic import Field, RootModel
 from onecli.types._base import Model, OpenEnum
 
 
-class AccessRequest(Model):
-    created_at: Annotated[str, Field(alias="createdAt")]
-    """
-    ISO 8601.
-    """
-    decided_at: Annotated[str | None, Field(alias="decidedAt")]
-    """
-    ISO 8601. When a person answered. null: not yet.
-    """
-    expires_at: Annotated[str, Field(alias="expiresAt")]
-    """
-    ISO 8601. Unanswered by then, the request is expired.
-    """
-    id: str
-    kind: Annotated[Literal["service", "time"], OpenEnum]
-    """
-    service: the session asks for one more service. time: it asks to run longer.
-    """
-    more_seconds: Annotated[int | None, Field(alias="moreSeconds")]
-    """
-    For time: how much longer, in seconds. null otherwise.
-    """
-    reason: str | None
-    """
-    Why, in the agent's own words. null: it gave none.
-    """
-    service: AccessRequestService | None
-    session_id: Annotated[str, Field(alias="sessionId")]
-    session_name: Annotated[str, Field(alias="sessionName")]
-    status: Annotated[Literal["pending", "allowed", "denied", "expired"], OpenEnum]
-    """
-    pending: nobody answered yet. allowed or denied: a person answered. expired: nobody did in time, or the session ended first.
-    """
-    url: str
-    """
-    The dashboard page where a person answers. Show it to your person.
-    """
-    vault_id: Annotated[str, Field(alias="vaultId")]
-    wanted: str | None
-    """
-    For service, when the vault has no such service yet: what the session named, an app's id or a host. null otherwise.
-    """
-
-
-class AccessRequestService(Model):
-    """
-    For service: the service of the vault it asks for. null: the vault has none that matches (see wanted), the service is gone, or the request is for time.
-    """
-
-    app: str | None
-    """
-    The app or LLM provider, for example github or anthropic. null for a plain API key.
-    """
-    id: str
-    kind: Annotated[Literal["app", "api_key", "llm_key"], OpenEnum]
-    name: str
-
-
 class Activity(Model):
     created_at: Annotated[str, Field(alias="createdAt")]
     """
@@ -337,17 +279,6 @@ class AgentSessionVault(Model):
     name: str
 
 
-class AnswerAccess(Model):
-    decision: Annotated[Literal["allow", "deny"], OpenEnum]
-    """
-    allow: a service request adds the service to the session, and a time request moves the session's end forward by moreSeconds, never past 90 days from now. deny: nothing changes.
-    """
-    service_id: Annotated[str | None, Field(alias="serviceId")] = None
-    """
-    With allow, for a request that names what the vault lacked (wanted): the service you added for it. Not taken otherwise.
-    """
-
-
 class ApiKeyCreate(Model):
     host_pattern: Annotated[str, Field(alias="hostPattern")]
     """
@@ -537,21 +468,6 @@ class ApproveAgentSessionRequest(Model):
     """
 
 
-class AskAccess(Model):
-    more_seconds: Annotated[int | None, Field(alias="moreSeconds")] = None
-    """
-    How much longer you ask to run, in seconds. Send this or service.
-    """
-    reason: str | None = None
-    """
-    Why you ask, for the person who answers. At most 500.
-    """
-    service: str | None = None
-    """
-    What you ask for: the id of a service of your vault, an app's id (github), or a host with no scheme and no path (api.example.com). An app's id names the vault's service of that app when it has exactly one you lack. With none or several, and for a host, the request holds your word in wanted, and your person adds or picks the service when they allow it. Send this or moreSeconds.
-    """
-
-
 class AuditEntry(Model):
     action: str
     actor: AuditEntryActor | None
@@ -703,10 +619,6 @@ class ConnectionTarget(Model):
 
 
 class Counts(Model):
-    access_requests: Annotated[int, Field(alias="accessRequests")]
-    """
-    The access requests of agent sessions that wait for an answer on those vaults.
-    """
     service_vaults: Annotated[int, Field(alias="serviceVaults")]
     """
     How many of those vaults hold at least one live service.
@@ -1561,7 +1473,7 @@ class ServiceVersionRestored(Model):
 class SessionCheck(Model):
     code: str | None
     """
-    The error code the call itself would be answered with, when there is one. Three come with no_service, and service names the one they are about. not_in_session: the vault has the service and this session was not given it. Ask for it with POST /v2/access-requests. permission_not_set: this session has the service, but what agents may do with it is not set on the vault. permission_never: this session has the service, and the vault is set to never give it to agents. For those two there is nothing to ask for: only a person can change the permission, and then the same call works. A blocked call may carry a usage limit's code. null: none.
+    The error code the call itself would be answered with, when there is one. Three come with no_service, and service names the one they are about. not_in_session: the vault has the service and this session was not given it. Only a person can add it to the session, and then the same call works. permission_not_set: this session has the service, but what agents may do with it is not set on the vault. permission_never: this session has the service, and the vault is set to never give it to agents. For those two, only a person can change the permission, and then the same call works. A blocked call may carry a usage limit's code. null: none.
     """
     decision: Annotated[
         Literal["allowed", "blocked", "needs_approval", "no_service", "destination_refused"],

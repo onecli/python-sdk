@@ -2,14 +2,10 @@
 
 The port of node-sdk's test/live/live.test.ts: the same cases in the same
 order, with the same assertions. Skipped unless ONECLI_LIVE_URL and
-ONECLI_LIVE_KEY are set. ONECLI_LIVE_KEY is a key with ``manage`` and without
-``approve``: the test proves such a key cannot see or answer an access
-request, and it stops before its first case when the key has approve. Two
-more keys are optional: ONECLI_LIVE_KEY_APPROVE, a key with
-``approve`` of the same organization, to answer an access request, and
-ONECLI_LIVE_KEY_OTHER, a managing key of another organization, to prove it
-cannot see what this test makes. A case that needs a key that is not set is
-skipped, never run with another key.
+ONECLI_LIVE_KEY are set. ONECLI_LIVE_KEY is a key with ``manage``. One more
+key is optional: ONECLI_LIVE_KEY_OTHER, a managing key of another
+organization, to prove it cannot see what this test makes. A case that
+needs a key that is not set is skipped, never run with another key.
 
 It makes one vault, two API key services, two agent sessions and one machine
 with one auth key, and ends or deletes them all. The identity part has cases
@@ -47,8 +43,6 @@ from onecli import (
     SandboxSession,
 )
 from onecli.types import (
-    AccessRequest,
-    AccessRequestStatus,
     HeaderInjection,
     Machine,
     Service,
@@ -60,7 +54,6 @@ from tests.live._helpers import KEY, URL, make_vault_with
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-APPROVE_KEY = os.environ.get("ONECLI_LIVE_KEY_APPROVE", "")
 OTHER_KEY = os.environ.get("ONECLI_LIVE_KEY_OTHER", "")
 # A device key (from onecli login) starts sessions as its device, an API key as its person.
 STARTED_VIA = "identity" if KEY.startswith(TOKEN_PREFIXES["device"]) else "key"
@@ -86,8 +79,6 @@ class Made:
     held: Service | None = None
     session: AgentSession | None = None
     sandbox_session: AgentSession | None = None
-    asked: AccessRequest | None = None
-    more: AccessRequest | None = None
     cleanup: list[str] = field(default_factory=list[str])
 
 
@@ -111,46 +102,9 @@ def quietly(call: Callable[[], object]) -> None:
         call()
 
 
-def check_key(name: str, client: OneCLI, *, may_list: bool, wrong: str) -> None:
-    """Stop the run when a key is not the one the cases assume.
-
-    A right answer would read as a bug otherwise. ``may_list`` is what the key
-    should be able to do with the access request list.
-    """
-    try:
-        status = status_of(lambda: client.access_requests.list(limit=1))
-    except OneCLIError as error:
-        pytest.fail(f"Could not check {name}: {error.message}", pytrace=False)
-    if status == (OK if may_list else FORBIDDEN):
-        return
-    if status == (FORBIDDEN if may_list else OK):
-        pytest.fail(wrong, pytrace=False)
-    pytest.fail(
-        f"Could not check {name}: the server answered {status} to the access request list.",
-        pytrace=False,
-    )
-
-
 @pytest.fixture(scope="module")
 def oc() -> Iterator[OneCLI]:
     with OneCLI(key=KEY, url=URL) as client:
-        # Before anything is made.
-        check_key(
-            "ONECLI_LIVE_KEY",
-            client,
-            may_list=False,
-            wrong="ONECLI_LIVE_KEY has approve. Give a key with manage only, and put a key "
-            "with approve in ONECLI_LIVE_KEY_APPROVE.",
-        )
-        if APPROVE_KEY:
-            with OneCLI(key=APPROVE_KEY, url=URL) as approver:
-                check_key(
-                    "ONECLI_LIVE_KEY_APPROVE",
-                    approver,
-                    may_list=True,
-                    wrong="ONECLI_LIVE_KEY_APPROVE cannot list access requests. "
-                    "Give a key with approve.",
-                )
         yield client
 
 
@@ -295,81 +249,15 @@ def test_the_sessions_own_part_sees_its_vault_and_the_one_service_it_was_given_n
         assert none.decision in {"no_service", "unknown"}
 
 
-def test_the_session_asks_for_the_other_service_and_asking_again_answers_the_same_request(
-    made: Made, raw: httpx2.Client
-) -> None:
-    session, vault, held = made.session, made.vault, made.held
+def test_the_session_cannot_give_itself_a_service(made: Made, raw: httpx2.Client) -> None:
+    session, held = made.session, made.held
     assert session is not None, "setup failed"
-    assert vault is not None, "setup failed"
     assert held is not None, "setup failed"
-    with OneCLI.agent_session(token=session.token, url=URL) as me:
-        asked = made.asked = me.request(service=held.id, reason="live test")
-        assert (asked.kind, asked.status, asked.session_id, asked.vault_id) == (
-            "service",
-            "pending",
-            session.id,
-            vault.id,
-        )
-        assert asked.service is not None
-        assert asked.service.id == held.id
-        assert f"/v/{vault.id}?request={asked.id}" in asked.url
-        assert me.request(service=held.id).id == asked.id
-        assert me.get_request(asked.id).status == "pending"
-        assert me.wait_for_request(asked.id, timeout_seconds=0).status == "pending"
-    # The session cannot give itself the service.
     answer = raw.put(
         f"{URL}/v2/agent-sessions/{session.id}/services/{held.id}",
         headers={"Authorization": f"Bearer {session.token}"},
     )
     assert answer.status_code in {UNAUTHENTICATED, FORBIDDEN}
-
-
-def test_a_key_with_manage_cannot_see_or_answer_the_request(oc: OneCLI, made: Made) -> None:
-    asked = made.asked
-    assert asked is not None, "setup failed"
-    assert status_of(oc.access_requests.list) == FORBIDDEN
-    assert status_of(lambda: oc.access_requests.allow(asked.id)) == FORBIDDEN
-
-
-@pytest.mark.skipif(not APPROVE_KEY, reason="set ONECLI_LIVE_KEY_APPROVE to run it")
-def test_a_key_with_approve_allows_it_and_the_session_can_use_the_service(made: Made) -> None:
-    session, asked, held, vault = made.session, made.asked, made.held, made.vault
-    assert session is not None, "setup failed"
-    assert asked is not None, "setup failed"
-    assert held is not None, "setup failed"
-    assert vault is not None, "setup failed"
-    with OneCLI(key=APPROVE_KEY, url=URL) as approver:
-        assert asked.id in [r.id for r in approver.access_requests.list(vault=vault.id).data]
-        assert approver.access_requests.allow(asked.id).status == "allowed"
-        assert status_of(lambda: approver.access_requests.deny(asked.id)) == CONFLICT
-    with OneCLI.agent_session(token=session.token, url=URL) as me:
-        assert me.wait_for_request(asked.id, timeout_seconds=30).status == "allowed"
-        assert sorted(s.id for s in me.services().data) == sorted([session.services[0].id, held.id])
-
-
-@pytest.mark.skipif(not APPROVE_KEY, reason="set ONECLI_LIVE_KEY_APPROVE to run it")
-def test_a_session_asks_for_more_time_and_a_key_with_approve_denies_it(
-    oc: OneCLI, made: Made
-) -> None:
-    session = made.session
-    assert session is not None, "setup failed"
-    before = oc.agent_sessions.get(session.id).expires_at
-    assert before is not None
-    with OneCLI.agent_session(token=session.token, url=URL) as me:
-        more = made.more = me.request(more_seconds=600, reason="live test")
-        assert (more.kind, more.status, more.more_seconds, more.session_id) == (
-            "time",
-            "pending",
-            600,
-            session.id,
-        )
-        assert more.service is None
-        with OneCLI(key=APPROVE_KEY, url=URL) as approver:
-            assert approver.access_requests.deny(more.id).status == "denied"
-            assert status_of(lambda: approver.access_requests.allow(more.id)) == CONFLICT
-        assert me.wait_for_request(more.id, timeout_seconds=30).status == "denied"
-    # Its end did not move.
-    assert oc.agent_sessions.get(session.id).expires_at == before
 
 
 def test_the_owner_adds_and_removes_a_service_renames_the_session_and_moves_its_end(
@@ -401,7 +289,7 @@ def test_the_sessions_token_cannot_reach_an_owner_call(made: Made, raw: httpx2.C
     assert session is not None, "setup failed"
     # The client refuses it before any call. Prove the server refuses it too.
     signed = {"Authorization": f"Bearer {session.token}"}
-    for path in ("/v2/vaults", "/v2/agent-sessions", "/v2/access-requests"):
+    for path in ("/v2/vaults", "/v2/agent-sessions"):
         assert raw.get(f"{URL}{path}", headers=signed).status_code in {UNAUTHENTICATED, FORBIDDEN}
 
 
@@ -553,21 +441,6 @@ def test_the_lists_filter(oc: OneCLI, made: Made) -> None:
     # Page by page.
     paged = [s.id for s in oc.agent_sessions.iterate(vault=vault.id, limit=1)]
     assert sorted(paged) == sorted([live.id, ended.id])
-
-    asked, more = made.asked, made.more
-    if APPROVE_KEY and asked is not None and more is not None:
-        with OneCLI(key=APPROVE_KEY, url=URL) as approver:
-
-            def requests(status: AccessRequestStatus | None = None) -> list[str]:
-                page = approver.access_requests.list(session=live.id, status=status)
-                return sorted(r.id for r in page.data)
-
-            assert requests() == sorted([asked.id, more.id])
-            assert requests("allowed") == [asked.id]
-            assert requests("denied") == [more.id]
-            assert requests("pending") == []
-            every = [r.id for r in approver.access_requests.iterate(session=live.id, limit=1)]
-            assert sorted(every) == sorted([asked.id, more.id])
 
 
 def use_auth_key(

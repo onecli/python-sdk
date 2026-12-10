@@ -34,7 +34,7 @@ from onecli.types import (
     SessionCheck,
     SessionCheckUnknown,
 )
-from tests._sync.recording import fake_clock, record, stub_client
+from tests._sync.recording import record, stub_client
 from tests.stubs import RecordedCall, in_order, json_answer, v2_error
 
 if TYPE_CHECKING:
@@ -91,22 +91,6 @@ STARTED = {
     **SESSION,
     "token": TOKEN,
     "gateway": {"address": "gw.example:10255", "scheme": "http"},
-}
-ASKED = {
-    "id": "r1",
-    "vaultId": "v1",
-    "sessionId": "s1",
-    "sessionName": "bot",
-    "kind": "service",
-    "service": {"id": "svc2", "name": "GitHub", "kind": "app", "app": "github"},
-    "wanted": None,
-    "moreSeconds": None,
-    "reason": "to open the pull request",
-    "status": "pending",
-    "url": "https://app.test/v/v1?request=r1",
-    "createdAt": "2026-11-30T00:00:00.000Z",
-    "expiresAt": "2026-12-01T00:00:00.000Z",
-    "decidedAt": None,
 }
 
 
@@ -795,40 +779,6 @@ class TestTheOwnerPart:
         assert (owner().agent_sessions.list(service="svc_1")).data == []
         assert lines(calls) == ["GET /v2/agent-sessions?service=svc_1"]
 
-    def test_access_requests(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        answers = (
-            json_answer(200, {"data": [ASKED], "nextCursor": "c2"}),
-            json_answer(200, {"data": [ASKED], "nextCursor": "c2"}),
-            json_answer(200, {"data": [], "nextCursor": None}),
-            json_answer(200, ASKED),
-            json_answer(200, {**ASKED, "status": "allowed"}),
-            json_answer(200, {**ASKED, "status": "allowed"}),
-            json_answer(200, {**ASKED, "status": "denied"}),
-        )
-        calls = record(monkeypatch, in_order(*answers))
-        requests = owner().access_requests
-        assert [wire(row) for row in (requests.list(vault="v1", limit=1)).data] == [ASKED]
-        waiting = requests.iterate(vault="v1", session="s1", status="pending")
-        assert [row.id for row in waiting] == ["r1"]
-        assert (requests.get("r1")).status == "pending"
-        assert (requests.allow("r1")).status == "allowed"
-        requests.allow("r1", service_id="svc2")
-        assert (requests.deny("r/1")).status == "denied"
-        assert lines(calls) == [
-            "GET /v2/access-requests?vault=v1&limit=1",
-            "GET /v2/access-requests?vault=v1&session=s1&status=pending",
-            "GET /v2/access-requests?vault=v1&session=s1&status=pending&cursor=c2",
-            "GET /v2/access-requests/r1",
-            "PATCH /v2/access-requests/r1",
-            "PATCH /v2/access-requests/r1",
-            "PATCH /v2/access-requests/r%2F1",
-        ]
-        assert [call.body for call in calls[4:]] == [
-            {"decision": "allow"},
-            {"decision": "allow", "serviceId": "svc2"},
-            {"decision": "deny"},
-        ]
-
     def test_approvals(self, monkeypatch: pytest.MonkeyPatch) -> None:
         answers = (
             json_answer(200, {"data": [], "nextCursor": None, "truncated": False}),
@@ -1246,178 +1196,6 @@ class TestTheSessionsOwnPart:
         record(monkeypatch, in_order(json_answer(200, {"decision": "allowed"})))
         assert (session().check("GET", url)).decision == "allowed"
 
-    def test_request_asks_for_a_service_or_for_more_time(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        more = {**ASKED, "id": "r2", "kind": "time", "service": None, "moreSeconds": 3600}
-        calls = record(monkeypatch, in_order(json_answer(201, ASKED), json_answer(200, more)))
-        asked = session().request(service="github", reason="to open the pull request")
-        assert wire(asked) == ASKED
-        assert asked.url == "https://app.test/v/v1?request=r1"
-        again = session().request(more_seconds=3600)
-        assert (again.kind, again.more_seconds) == ("time", 3600)
-        assert lines(calls) == ["POST /v2/access-requests"] * 2
-        assert [call.body for call in calls] == [
-            {"service": "github", "reason": "to open the pull request"},
-            {"moreSeconds": 3600},
-        ]
-        for call in calls:
-            assert call.headers["authorization"] == f"Bearer {TOKEN}"
-            # The server refuses a key on this call.
-            assert "idempotency-key" not in call.headers
-
-    @pytest.mark.parametrize("ask", [{}, {"service": "github", "more_seconds": 60}], ids=repr)
-    def test_request_needs_exactly_one_thing_to_ask_for(
-        self, monkeypatch: pytest.MonkeyPatch, ask: dict[str, object]
-    ) -> None:
-        calls = record(monkeypatch)
-        with pytest.raises(OneCLIError, match=r"^request: ask for a service or for more_seconds"):
-            cast("Any", session().request)(**ask)
-        assert calls == []
-
-    @pytest.mark.parametrize(
-        ("ask", "says"),
-        [
-            ({"service": "  "}, "name a service by its id"),
-            ({"service": "s" * 256}, "name a service by its id"),
-            ({"more_seconds": 59}, r"more_seconds must be .* from 60 to 7776000 \(90 days\)\.$"),
-            ({"more_seconds": 7_776_001}, "more_seconds must be a whole number of seconds from 60"),
-            ({"service": "github", "reason": 5}, "the reason must be 1 to 500 characters"),
-            ({"more_seconds": 90.5}, "more_seconds must be a whole number"),
-            ({"more_seconds": True}, "more_seconds must be a whole number"),
-            ({"service": "github", "reason": ""}, "the reason must be 1 to 500 characters"),
-            ({"service": "github", "reason": "r" * 501}, "the reason must be 1 to 500"),
-        ],
-        ids=repr,
-    )
-    def test_request_checks_what_is_asked_before_any_call(
-        self, monkeypatch: pytest.MonkeyPatch, ask: dict[str, object], says: str
-    ) -> None:
-        calls = record(monkeypatch)
-        with pytest.raises(OneCLIError, match=rf"^request: {says}"):
-            cast("Any", session().request)(**ask)
-        assert calls == []
-
-    def test_request_sends_the_service_trimmed_and_takes_the_longest_of_each(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        calls = record(monkeypatch, lambda _call: json_answer(201, ASKED))
-        session().request(service="  " + "s" * 255 + "\n", reason="r" * 500)
-        session().request(more_seconds=60)
-        session().request(more_seconds=7_776_000)
-        assert [call.body for call in calls] == [
-            {"service": "s" * 255, "reason": "r" * 500},
-            {"moreSeconds": 60},
-            {"moreSeconds": 7_776_000},
-        ]
-
-    def test_request_is_not_sent_again_after_it_may_have_run(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        calls = record(monkeypatch, in_order(json_answer(503, v2_error("unavailable", "later"))))
-        with pytest.raises(OneCLIApiError) as caught:
-            session().request(service="github")
-        assert caught.value.status_code == 503
-        assert len(calls) == 1
-
-    def test_get_request_reads_one_of_its_own(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        calls = record(monkeypatch, in_order(json_answer(200, ASKED)))
-        assert (session().get_request("r/1")).status == "pending"
-        assert lines(calls) == ["GET /v2/access-requests/r%2F1"]
-
-    def test_wait_for_request_reads_every_three_seconds_until_a_person_answers(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        clock = fake_clock(monkeypatch)
-        answers = (
-            json_answer(200, ASKED),
-            json_answer(200, ASKED),
-            json_answer(200, {**ASKED, "status": "denied"}),
-        )
-        calls = record(monkeypatch, in_order(*answers))
-        # Never an error for a denied request: the status says it.
-        assert (session().wait_for_request("r1")).status == "denied"
-        assert lines(calls) == ["GET /v2/access-requests/r1"] * 3
-        assert clock.sleeps == [3000, 3000]
-
-    def test_wait_for_request_answers_a_request_still_pending_when_its_time_passed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        clock = fake_clock(monkeypatch)
-        calls = record(monkeypatch, in_order(*[json_answer(200, ASKED)] * 3))
-        found = session().wait_for_request("r1", timeout_seconds=5)
-        assert found.status == "pending"
-        # The last wait is only what was left of the five seconds.
-        assert clock.sleeps == [3000, 2000]
-        assert len(calls) == 3
-
-    def test_wait_for_request_waits_15_minutes_unless_told_otherwise(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        clock = fake_clock(monkeypatch)
-        record(monkeypatch, lambda _call: json_answer(200, ASKED))
-        assert (session().wait_for_request("r1")).status == "pending"
-        assert sum(clock.sleeps) == 900_000
-
-    @pytest.mark.parametrize("seconds", [-1, float("inf"), float("nan"), True, "5"])
-    def test_wait_for_request_refuses_a_bad_time_before_any_call(
-        self, monkeypatch: pytest.MonkeyPatch, seconds: float
-    ) -> None:
-        calls = record(monkeypatch)
-        with pytest.raises(OneCLIError, match=r"^wait_for_request: timeout_seconds must be"):
-            session().wait_for_request("r1", timeout_seconds=seconds)
-        assert calls == []
-
-    def test_wait_for_request_with_no_time_reads_once(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        clock = fake_clock(monkeypatch)
-        calls = record(monkeypatch, in_order(json_answer(200, ASKED)))
-        assert (session().wait_for_request("r1", timeout_seconds=0)).status == "pending"
-        assert (len(calls), clock.sleeps) == (1, [])
-
-    def test_wait_for_request_waits_as_the_server_says_after_too_many_reads(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        clock = fake_clock(monkeypatch)
-        busy = json_answer(429, v2_error("rate_limited", "Slow down."), {"retry-after": "7"})
-        answers = (busy, json_answer(200, ASKED), json_answer(200, {**ASKED, "status": "allowed"}))
-        calls = record(monkeypatch, in_order(*answers))
-        once = OneCLI.agent_session(token=TOKEN, url=URL, max_retries=0)
-        found = once.wait_for_request("r1")
-        assert found.status == "allowed"
-        assert len(calls) == 3
-        # The server's seven seconds, kept for the reads that follow.
-        assert clock.sleeps == [7000, 7000]
-
-    def test_wait_for_request_raises_any_other_failure(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        fake_clock(monkeypatch)
-        record(monkeypatch, in_order(json_answer(404, v2_error("not_found", "No such request."))))
-        with pytest.raises(OneCLIApiError) as caught:
-            session().wait_for_request("r1")
-        assert caught.value.code == "not_found"
-
-    def test_wait_for_request_says_so_when_its_time_passed_with_no_read_answered(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        fake_clock(monkeypatch)
-        busy = json_answer(429, v2_error("rate_limited", "Slow down."), {"retry-after": "9"})
-        calls = record(monkeypatch, lambda _call: busy)
-        once = OneCLI.agent_session(token=TOKEN, url=URL, max_retries=0)
-        with pytest.raises(OneCLIError, match=r"ended before the server answered a read\.$"):
-            once.wait_for_request("r1", timeout_seconds=5)
-        assert len(calls) == 2
-
-    def test_wait_for_request_takes_its_time_only_as_the_node_sdk_does(self) -> None:
-        # The reads use the client's own timeout and max_retries.
-        wait = cast("Any", session().wait_for_request)
-        with pytest.raises(TypeError, match="max_retries"):
-            wait("r1", max_retries=0)
-        with pytest.raises(TypeError, match="timeout"):
-            wait("r1", timeout=1)
-
     def test_end_ends_the_session_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
         calls = record(monkeypatch, in_order(json_answer(204)))
         me = session()
@@ -1498,7 +1276,6 @@ class TestTheSessionsOwnPart:
         owner_only = (
             "vaults",
             "agent_sessions",
-            "access_requests",
             "approvals",
             "keys",
             "machines",

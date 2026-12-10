@@ -36,7 +36,7 @@ KEY = "_".join(["oc", "key", "speccoverage0123456789"])
 TOKEN = "_".join(["oc", "agent", "speccoverage0123456789"])
 AUTH_KEY = "_".join(["oc", "auth", "speccoverage0123456789"])
 # One body that every SDK method can read: a page, a session with its own vault and
-# gateway, an access request that a person answered, a new auth key with its key.
+# gateway, a new auth key with its key.
 BODY: dict[str, object] = {
     "data": [],
     "nextCursor": None,
@@ -112,13 +112,6 @@ OWNER_CALLS: dict[str, Callable[[OneCLI], object]] = {
     "agent_sessions.add_service": lambda oc: oc.agent_sessions.add_service("s1", "i1"),
     "agent_sessions.remove_service": lambda oc: oc.agent_sessions.remove_service("s1", "i1"),
     "agent_sessions.end": lambda oc: oc.agent_sessions.end("s1"),
-    "access_requests.list": lambda oc: oc.access_requests.list(
-        vault="v1", session="s1", status="pending", limit=5, cursor="c1"
-    ),
-    "access_requests.iterate": lambda oc: drain(oc.access_requests.iterate()),
-    "access_requests.get": lambda oc: oc.access_requests.get("r1"),
-    "access_requests.allow": lambda oc: oc.access_requests.allow("r1", service_id="i1"),
-    "access_requests.deny": lambda oc: oc.access_requests.deny("r1"),
     "approvals.list": lambda oc: oc.approvals.list(vault="v1"),
     "approvals.decide": lambda oc: oc.approvals.decide("p1", vault="v1", decision="approve"),
     "keys.list": lambda oc: oc.keys.list(limit=5, cursor="c1"),
@@ -162,9 +155,6 @@ SESSION_CALLS: dict[str, Callable[[OneCLIAgentSession], object]] = {
     "services": lambda me: me.services(limit=5, cursor="c1"),
     "iterate_services": lambda me: drain(me.iterate_services()),
     "check": lambda me: me.check("GET", "https://api.example.com/x"),
-    "request": lambda me: me.request(service="github"),
-    "get_request": lambda me: me.get_request("r1"),
-    "wait_for_request": lambda me: me.wait_for_request("r1"),
     "end": lambda me: me.end(),
 }
 
@@ -454,8 +444,6 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[RecordedCall]:
     request = OneCLI.request_session(name="box", runtime="linux", kind="claude", url=URL)
     (request.wait()).end()
     me = session()
-    # The other thing a session can ask for: more time, with a reason.
-    me.request(more_seconds=3600, reason="The work is not done.")
     for call in SESSION_CALLS.values():
         call(me)
     own = identity()

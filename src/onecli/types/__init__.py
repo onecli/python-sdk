@@ -14,8 +14,6 @@ from pydantic import Field
 
 from onecli.types._base import Model
 from onecli.types._openapi import (
-    AccessRequest,
-    AccessRequestService,
     Activity,
     AgentSessionDetails,
     AgentSessionSelf,
@@ -80,10 +78,6 @@ from onecli.types._openapi import (
 )
 
 __all__ = [
-    "AccessRequest",
-    "AccessRequestKind",
-    "AccessRequestService",
-    "AccessRequestStatus",
     "Activity",
     "ActivityResult",
     "AgentSessionDetails",
@@ -230,8 +224,6 @@ IdentityKind = Literal["machine", "device"]
 """``machine``: a machine identity, which belongs to one vault and reaches that
 vault. ``device``: a person's device, made by ``onecli login``, which reaches
 the vaults its person can use."""
-AccessRequestKind = Literal["service", "time"]
-AccessRequestStatus = Literal["pending", "allowed", "denied", "expired"]
 ApprovalDecision = Literal["approve", "deny", "always_allow"]
 ActivityResult = Literal["allowed", "blocked", "approval", "rate_limited"]
 SessionCheckDecision = Literal[

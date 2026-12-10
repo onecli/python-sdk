@@ -233,7 +233,7 @@ from onecli import (
     SandboxSession,
 )
 from onecli.gateway import SERVICE_ID_HEADER, GatewayError, parse_gateway_error
-from onecli.types import AccessRequest, AgentSessionDetails, Machine, Page, Service, Vault
+from onecli.types import AgentSessionDetails, Machine, Page, Service, Vault
 
 
 def log(info: ResponseInfo) -> None:
@@ -248,8 +248,6 @@ def run(key: str, token: str) -> list[str]:
         me: OneCLIAgentSession = OneCLI.agent_session(token=token)
         with me:
             vault_id = me.status().vault.id
-            asked: AccessRequest = me.request(service="github", reason="to open a pull request")
-            answered: AccessRequest = me.wait_for_request(asked.id, timeout_seconds=60)
         try:
             onecli.health()
         except OneCLIApiError as error:
@@ -258,7 +256,7 @@ def run(key: str, token: str) -> list[str]:
             return [error.message]
         names = [vault.name for vault in page.data] + [vault.id for vault in every]
         ids = [service.id for service in services.data]
-        return [*names, *ids, page.next_cursor or "", answered.status, vault_id]
+        return [*names, *ids, page.next_cursor or "", vault_id]
 
 
 def sandbox(key: str) -> list[str]:
@@ -279,8 +277,6 @@ def manage(key: str) -> str:
     with OneCLI(key=key) as onecli:
         details: AgentSessionDetails = onecli.agent_sessions.extend("s1", ttl_seconds=3600)
         onecli.agent_sessions.add_service(details.id, "svc_2")
-        for request in onecli.access_requests.iterate(vault=details.vault_id, status="pending"):
-            onecli.access_requests.allow(request.id)
         onecli.agent_sessions.end(details.id)
         return details.status
 
@@ -345,7 +341,7 @@ def gateway(body: object) -> str | None:
     if error["error"] == "multiple_services":
         return f"{SERVICE_ID_HEADER}: {error['services'][0]['id']}"
     if error["error"] == "not_in_session":
-        return error["request_command"]
+        return error["manage_url"]
     return error["message"]
 EOF
 

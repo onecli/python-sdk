@@ -33,7 +33,6 @@ from onecli import (
     CreatedAuthKey,
 )
 from onecli.types import (
-    AccessRequest,
     AgentSessionDetails,
     AgentSessionSummary,
     AuthKey,
@@ -118,14 +117,6 @@ async def shapes(onecli: AsyncOneCLI) -> None:
     assert_type(await sessions.add_service("s1", "svc1"), None)
     assert_type(await sessions.end("s1"), None)
 
-    # Access requests.
-    assert_type(
-        await onecli.access_requests.list(vault="v1", session="s1", status="pending"),
-        Page[AccessRequest],
-    )
-    assert_type(await onecli.access_requests.allow("r1", service_id="svc1"), AccessRequest)
-    assert_type(await onecli.access_requests.deny("r1"), AccessRequest)
-
     # The per-call options are keywords on every kind of method.
     assert_type(await onecli.vaults.list(q="pr", timeout=5.0), Page[Vault])
     assert_type(await onecli.vaults.get_by_name("Production", timeout=2.0), Vault)
@@ -181,15 +172,8 @@ async def request_and_sandbox(me: AsyncOneCLIAgentSession) -> None:
     )
     del started
 
-    # What the session's own part asks for: exactly one thing.
+    # The session's own part.
     assert_type(await me.services(), Page[OwnService])
-    assert_type(await me.request(service="github", reason="why"), AccessRequest)
-    assert_type(await me.request(more_seconds=3600), AccessRequest)
-    await me.request()  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
-    await me.request(service="github", more_seconds=60)  # pyright: ignore[reportCallIssue, reportArgumentType]  # ty: ignore[no-matching-overload]
-    # The thing to ask for is named: a bare word could be either.
-    await me.request("github")  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
-    assert_type(await me.wait_for_request("r1", timeout_seconds=60), AccessRequest)
     assert_type(await me.end(), None)
 
 
