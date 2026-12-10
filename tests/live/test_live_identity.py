@@ -1,4 +1,4 @@
-"""Live test of the identity part, with an auth key of a vault's identity.
+"""Live test of the identity part, with a machine's auth key.
 
 The port of the identity block of node-sdk's test/live/live.test.ts: the same
 cases in the same order. Skipped unless ONECLI_LIVE_URL and
@@ -7,7 +7,7 @@ ends it. Run::
 
     ONECLI_LIVE_URL=... ONECLI_LIVE_AUTH_KEY=... uv run pytest tests/live --no-cov
 
-``test_live.py`` has the owner part's cases, which make an identity and an
+``test_live.py`` has the owner part's cases, which make a machine and an
 auth key of their own. The sync client is used: the async one runs the same
 code over another transport.
 """
@@ -47,10 +47,10 @@ def test_me_answers_the_identity_its_organization_and_the_calling_auth_key(
     identity: OneCLIIdentity,
 ) -> None:
     me = identity.me()
-    assert (me.identity.kind, me.identity.paused, me.identity.can_change) == ("vault", False, False)
+    assert me.identity.kind == "machine"
     assert isinstance(me.identity.vault_id, str)
     assert isinstance(me.organization.id, str)
-    assert datetime.fromisoformat(me.auth_key.expires_at) > datetime.now(UTC)
+    assert datetime.fromisoformat(me.key.expires_at) > datetime.now(UTC)
     assert AUTH_KEY not in f"{me!r} {me.model_dump_json()}"
 
 

@@ -29,7 +29,7 @@ PINNED: dict[str, list[tuple[str, ...]]] = {
         ("CollectedAgentSessionRequest", "status"),
     ],
     "AgentSessionServiceKind": [("AgentSessionService", "kind")],
-    "IdentityKind": [("Identity", "kind"), ("AgentSessionStartingIdentity", "kind")],
+    "IdentityKind": [("OwnIdentity", "identity", "kind"), ("AgentSessionStartingIdentity", "kind")],
     "AccessRequestKind": [("AccessRequest", "kind")],
     "AccessRequestStatus": [("AccessRequest", "status")],
     "ApprovalDecision": [("ApprovalDecision", "decision")],
@@ -38,18 +38,22 @@ PINNED: dict[str, list[tuple[str, ...]]] = {
 }
 
 
-def spec_enum(schema: str, field: str) -> list[str]:
+def spec_enum(schema: str, *fields: str) -> list[str]:
     schemas = cast(
         "dict[str, Any]", json.loads(SPEC.read_text(encoding="utf-8"))["components"]["schemas"]
     )
-    return cast("list[str]", schemas[schema]["properties"][field]["enum"])
+    node = schemas[schema]
+    for field in fields:
+        node = node["properties"][field]
+    return cast("list[str]", node["enum"])
 
 
 @pytest.mark.parametrize("name", sorted(PINNED))
 def test_a_named_enum_has_the_specs_values(name: str) -> None:
     ours = list(typing.get_args(getattr(types, name)))
-    for schema, field in PINNED[name]:
-        assert ours == spec_enum(schema, field), f"{name} against {schema}.{field}"
+    for schema, *fields in PINNED[name]:
+        where = ".".join([schema, *fields])
+        assert ours == spec_enum(schema, *fields), f"{name} against {where}"
 
 
 def test_the_error_codes_are_the_specs() -> None:

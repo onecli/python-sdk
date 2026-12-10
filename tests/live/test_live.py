@@ -11,7 +11,7 @@ ONECLI_LIVE_KEY_OTHER, a managing key of another organization, to prove it
 cannot see what this test makes. A case that needs a key that is not set is
 skipped, never run with another key.
 
-It makes one vault, two API key services, two agent sessions and one identity
+It makes one vault, two API key services, two agent sessions and one machine
 with one auth key, and ends or deletes them all. The identity part has cases
 of its own in ``test_live_identity.py``, for an auth key you hold. Run::
 
@@ -38,6 +38,7 @@ import pytest
 from pydantic_core import to_jsonable_python
 
 from onecli import (
+    TOKEN_PREFIXES,
     AgentSession,
     CreatedAuthKey,
     OneCLI,
@@ -49,7 +50,7 @@ from onecli.types import (
     AccessRequest,
     AccessRequestStatus,
     HeaderInjection,
-    Identity,
+    Machine,
     Service,
     SessionCheck,
     Vault,
@@ -61,6 +62,8 @@ if TYPE_CHECKING:
 
 APPROVE_KEY = os.environ.get("ONECLI_LIVE_KEY_APPROVE", "")
 OTHER_KEY = os.environ.get("ONECLI_LIVE_KEY_OTHER", "")
+# A device key (from onecli login) starts sessions as its device, an API key as its person.
+STARTED_VIA = "identity" if KEY.startswith(TOKEN_PREFIXES["device"]) else "key"
 OK = 200
 FORBIDDEN = 403
 NOT_FOUND = 404
@@ -241,7 +244,7 @@ def test_makes_a_vault_and_two_key_services_and_starts_a_session_for_one_of_them
     assert session.vault_id == vault.id
     assert [s.id for s in session.services] == [given.id]
     assert session.started_by is not None
-    assert session.started_by.via == "key"
+    assert session.started_by.via == STARTED_VIA
     assert isinstance(session.gateway.address, str)
     assert session.id in [s.id for s in oc.agent_sessions.list(vault=vault.id, status="live").data]
     assert oc.vaults.get(vault.id).session_count == 1
@@ -568,7 +571,7 @@ def test_the_lists_filter(oc: OneCLI, made: Made) -> None:
 
 
 def use_auth_key(
-    oc: OneCLI, made: Made, raw: httpx2.Client, identity: Identity, auth_key: CreatedAuthKey
+    oc: OneCLI, made: Made, raw: httpx2.Client, identity: Machine, auth_key: CreatedAuthKey
 ) -> None:
     """What the identity part does with a new auth key, until the key is revoked."""
     vault, given, session = made.vault, made.given, made.session
@@ -577,9 +580,9 @@ def use_auth_key(
     assert session is not None, "setup failed"
     with OneCLI.identity(auth_key=auth_key.key, url=URL) as own:
         me = own.me()
-        assert (me.identity.id, me.identity.kind) == (identity.id, "vault")
-        assert (me.identity.vault_id, me.identity.can_change) == (vault.id, False)
-        assert (me.auth_key.id, me.auth_key.expires_at) == (auth_key.id, auth_key.expires_at)
+        assert (me.identity.id, me.identity.kind) == (identity.id, "machine")
+        assert me.identity.vault_id == vault.id
+        assert (me.key.id, me.key.expires_at) == (auth_key.id, auth_key.expires_at)
         # It reaches its one vault, and sees names, never a value.
         assert [v.id for v in own.vaults.list().data] == [vault.id]
         assert f"live-test-value-{made.tag}" not in as_json(own.services.list(vault.id).data)
@@ -598,7 +601,7 @@ def use_auth_key(
             assert starter is not None
             assert (starter.via, starter.person) == ("identity", None)
             assert starter.identity is not None
-            assert (starter.identity.id, starter.identity.kind) == (identity.id, "vault")
+            assert (starter.identity.id, starter.identity.kind) == (identity.id, "machine")
             # It lists only what it started, and the owner finds those by the identity.
             assert [s.id for s in own.agent_sessions.list().data] == [started.id]
             found = oc.agent_sessions.list(identity=identity.id).data
@@ -614,20 +617,18 @@ def use_auth_key(
             quietly(lambda: oc.agent_sessions.end(started.id))
 
 
-def test_makes_an_identity_and_an_auth_key_starts_a_session_with_it_and_a_revoked_key_is_401(
+def test_makes_a_machine_and_an_auth_key_starts_a_session_with_it_and_a_revoked_key_is_401(
     oc: OneCLI, made: Made, raw: httpx2.Client
 ) -> None:
     vault = made.vault
     assert vault is not None, "setup failed"
-    identity = oc.identities.create(
+    identity = oc.machines.create(
         vault.id, name=f"{made.tag}-identity", description="Made by the SDK's live test."
     )
     try:
-        assert (identity.kind, identity.vault_id, identity.owner) == ("vault", vault.id, None)
+        assert identity.vault_id == vault.id
         assert (identity.paused, identity.auth_key_count) == (False, 0)
-        assert [i.id for i in oc.identities.list(vault.id).data] == [identity.id]
-        computers = oc.identities.list(vault.id, kind="computer").data
-        assert identity.id not in [i.id for i in computers]
+        assert [i.id for i in oc.machines.list(vault.id).data] == [identity.id]
 
         auth_key = oc.auth_keys.create(identity.id, name=f"{made.tag}-key", expires_in_days=1)
         assert type(auth_key) is CreatedAuthKey
@@ -650,8 +651,8 @@ def test_makes_an_identity_and_an_auth_key_starts_a_session_with_it_and_a_revoke
     finally:
         # Deleting the identity revokes its keys and ends its sessions.
         # No check in here: one that fails would hide the error of the lines above.
-        quietly(lambda: oc.identities.delete(identity.id))
-    assert status_of(lambda: oc.identities.get(identity.id)) == NOT_FOUND
+        quietly(lambda: oc.machines.delete(identity.id))
+    assert status_of(lambda: oc.machines.get(identity.id)) == NOT_FOUND
     made.cleanup.append(f"identity {identity.id}: 404")
 
 

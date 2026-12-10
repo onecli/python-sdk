@@ -584,7 +584,7 @@ def test_the_checks_of_a_key_never_raise_from_a_frame_that_holds_it() -> None:
     with pytest.raises(OneCLIError, match="needs an agent session's token") as caught:
         assert_session_token(Secret(_not_text(TOKEN)))
     assert shown(caught.value) == []
-    with pytest.raises(OneCLIError, match="needs an identity's auth key") as caught:
+    with pytest.raises(OneCLIError, match="needs a machine's auth key") as caught:
         assert_auth_key(Secret(_not_text(AUTH_KEY)))
     assert shown(caught.value) == []
 

@@ -20,8 +20,8 @@ from onecli._async._resources import (
     AsyncAgentSessions,
     AsyncApprovals,
     AsyncAuthKeys,
-    AsyncIdentities,
     AsyncKeys,
+    AsyncMachines,
     AsyncOrgRules,
     AsyncServiceReads,
     AsyncServices,
@@ -457,14 +457,14 @@ class AsyncOneCLIAgentSession(_AsyncPart):
 
 
 class AsyncOneCLIIdentity(_AsyncPart):
-    """The identity part: what code can do with an identity's auth key.
+    """The identity part: what code can do with a machine's auth key or a device key.
 
     It starts agent sessions on the vaults its identity reaches, and reads,
     changes and ends the ones it started. It reads those vaults, their
     services and their sources, never a value. It can manage nothing: no
     vault, no service, no key, and nothing that waits on a person.
 
-    Keep the auth key beside your own code. It never goes into a sandbox: the
+    Keep the key beside your own code. It never goes into a sandbox: the
     sandbox gets the session's ``env``, which holds the session's token only.
     Close it with ``aclose()`` or ``async with`` when done.
     """
@@ -485,10 +485,12 @@ class AsyncOneCLIIdentity(_AsyncPart):
     ) -> None:
         """The identity part.
 
-        ``auth_key`` is the identity's auth key (``oc_auth_...``) and falls
-        back to ``ONECLI_AUTH_KEY``. ``url`` falls back to ``ONECLI_URL``,
-        ``ONECLI_API_HOST``, then ``https://api.onecli.sh``. The other
-        settings are the owner part's (see :class:`AsyncOneCLI`).
+        ``auth_key`` is a machine's auth key (``oc_auth_...``) or a device
+        key (``oc_device_...``, made by ``onecli login``) and falls back to
+        ``ONECLI_AUTH_KEY``. A device key that may manage acts as its person
+        on these calls, and a use-only one as its device. ``url`` falls back
+        to ``ONECLI_URL``, ``ONECLI_API_HOST``, then ``https://api.onecli.sh``.
+        The other settings are the owner part's (see :class:`AsyncOneCLI`).
         """
         # As the other parts do: into a Secret at once, and the plain name is dropped.
         secret, wrong = _held(auth_key, "ONECLI_AUTH_KEY")
@@ -513,7 +515,7 @@ class AsyncOneCLIIdentity(_AsyncPart):
     async def me(
         self, *, timeout: float | None = None, max_retries: int | None = None
     ) -> IdentitySelf:
-        """This identity, its organization and the auth key that called.
+        """This identity (a machine or a device), its organization and its key.
 
         With the key's end date, never the key itself. The vaults it reaches
         are listed by ``vaults.list()``.
@@ -527,7 +529,7 @@ class AsyncOneCLIIdentity(_AsyncPart):
 class AsyncOneCLI(_AsyncPart):
     """The owner part: made with a managing key.
 
-    It manages vaults, their services, identities and their auth keys, agent
+    It manages vaults, their services, machines and their auth keys, agent
     sessions, access requests and approvals on ``/v2``.
     ``AsyncOneCLI.identity()`` makes the identity part, and
     ``AsyncOneCLI.agent_session()`` a session's own part. Close it with
@@ -540,7 +542,7 @@ class AsyncOneCLI(_AsyncPart):
     access_requests: AsyncAccessRequests
     approvals: AsyncApprovals
     keys: AsyncKeys
-    identities: AsyncIdentities
+    machines: AsyncMachines
     auth_keys: AsyncAuthKeys
     org_rules: AsyncOrgRules
     activity: AsyncActivities
@@ -558,9 +560,10 @@ class AsyncOneCLI(_AsyncPart):
         """The owner part.
 
         Args:
-            key: A managing key (``oc_key_...``) or an older API key
-                (``oc_...``). Falls back to ``ONECLI_API_KEY``. An agent session's
-                token and an identity's auth key are refused.
+            key: A managing key (``oc_key_...``), a device key
+                (``oc_device_...``) or an older API key (``oc_...``). Falls
+                back to ``ONECLI_API_KEY``. An agent session's token and a
+                machine's auth key are refused.
             url: The API's base URL. Falls back to ``ONECLI_URL``, then
                 ``https://api.onecli.sh``.
             timeout: Seconds one try of a call may take. Default 10.
@@ -601,13 +604,13 @@ class AsyncOneCLI(_AsyncPart):
         self.access_requests = AsyncAccessRequests(self._http)
         self.approvals = AsyncApprovals(self._http)
         self.keys = AsyncKeys(self._http)
-        self.identities = AsyncIdentities(self._http)
+        self.machines = AsyncMachines(self._http)
         self.auth_keys = AsyncAuthKeys(self._http)
         self.org_rules = AsyncOrgRules(self._http)
         self.activity = AsyncActivities(self._http)
 
     identity: ClassVar[type[AsyncOneCLIIdentity]] = AsyncOneCLIIdentity
-    """The identity part, with the identity's auth key or ONECLI_AUTH_KEY.
+    """The identity part, with a machine's auth key, a device key or ONECLI_AUTH_KEY.
 
     The class itself, so no frame of the SDK holds the auth key under a plain
     name while it is checked.

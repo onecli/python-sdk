@@ -38,8 +38,8 @@ from onecli.types import (
     AgentSessionDetails,
     AgentSessionSummary,
     AuthKey,
-    Identity,
     IdentitySelf,
+    Machine,
     OwnService,
     Page,
     Service,
@@ -190,17 +190,15 @@ def request_and_sandbox(me: OneCLIAgentSession) -> None:
     assert_type(me.end(), None)
 
 
-def identities_and_auth_keys(onecli: OneCLI) -> None:
-    """The owner part makes identities and their auth keys."""
-    identities = onecli.identities
-    assert_type(identities.list("v1", kind="computer", limit=5), Page[Identity])
-    assert_type(identities.create("v1", name="ci", description="d"), Identity)
-    assert_type(identities.update("d1", description=None, paused=True), Identity)
-    assert_type(identities.delete("d1"), None)
-    # A list is of a vault's identities or of computers, nothing else.
-    identities.list("v1", kind="person")  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-argument-type]
-    # No route makes a computer: an identity made here belongs to the vault.
-    identities.create("v1", name="ci", kind="computer")  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
+def machines_and_auth_keys(onecli: OneCLI) -> None:
+    """The owner part makes machines and their auth keys."""
+    machines = onecli.machines
+    assert_type(machines.list("v1", limit=5), Page[Machine])
+    assert_type(machines.create("v1", name="ci", description="d"), Machine)
+    assert_type(machines.update("d1", description=None, paused=True), Machine)
+    assert_type(machines.delete("d1"), None)
+    # A list has no kind: it is a vault's machines.
+    machines.list("v1", kind="device")  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
 
     keys = onecli.auth_keys
     assert_type(keys.list("d1"), Page[AuthKey])
@@ -232,7 +230,7 @@ def identity_part(me: OneCLIIdentity, onecli: OneCLI) -> None:
     owners: AgentSessions = onecli.agent_sessions
     assert_type(owners, AgentSessions[Literal[False]])
 
-    # A vault's identity has one vault, so a start may name none. A computer names one.
+    # A machine has one vault, so a start may name none. A device names one.
     start = me.agent_sessions.create
     assert_type(start(services="all"), AgentSession)
     assert_type(start(vault_id="v1", services=["svc1"]), AgentSession)
@@ -256,6 +254,6 @@ def identity_part(me: OneCLIIdentity, onecli: OneCLI) -> None:
     me.services.set_value("i1", "made-up-value", if_match=1)  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]  # ty: ignore[missing-attribute]
     # Nothing that manages, and nothing a session's own token does.
     _ = me.keys  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # ty: ignore[missing-attribute]
-    _ = me.identities  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # ty: ignore[missing-attribute]
+    _ = me.machines  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # ty: ignore[missing-attribute]
     _ = me.auth_keys  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # ty: ignore[missing-attribute]
     _ = me.sandbox  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # ty: ignore[missing-attribute]

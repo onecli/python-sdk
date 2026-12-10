@@ -59,7 +59,7 @@ class TestRedact:
         for wrong in ("not-a-key", "oc_agent_abcdefgh"):
             with pytest.raises(OneCLIError) as refused:
                 AsyncOneCLI.identity(auth_key=wrong, url="https://api.test")
-            assert "an identity's auth key (oc_auth_...)" in str(refused.value)
+            assert "a machine's auth key (oc_auth_...)" in str(refused.value)
             assert "[redacted]" not in str(refused.value)
 
     @pytest.mark.parametrize("start", ["oc", "oc_org"])
@@ -74,10 +74,11 @@ class TestRedact:
         )
 
     def test_the_list_of_prefixes_is_the_one_key_kind_reads(self) -> None:
-        # The same five kinds as node-sdk's TOKEN_PREFIXES, with Python's spelling.
+        # The same six kinds as node-sdk's TOKEN_PREFIXES, with Python's spelling.
         assert dict(TOKEN_PREFIXES) == {
             "managing": "oc_key_",
             "auth_key": "oc_auth_",
+            "device": "oc_device_",
             "session": "oc_agent_",
             "poll": "oc_poll_",
             "directory_sync": "oc_scim_",
@@ -188,6 +189,13 @@ class TestRedact:
         with pytest.raises(OneCLIError, match="managing key"):
             AsyncOneCLI(key=key)
 
+    def test_the_owner_part_takes_a_device_key(self) -> None:
+        # A device key that may manage acts as its person: the server decides.
+        device = "_".join(["oc", "device", "abcdefghijkl", "secret"])
+        assert repr(AsyncOneCLI(key=device, url="https://api.test")) == (
+            "AsyncOneCLI(url='https://api.test')"
+        )
+
 
 @pytest.mark.parametrize(
     ("key", "kind"),
@@ -195,6 +203,7 @@ class TestRedact:
         ("", "none"),
         ("oc_agent_x", "session"),
         ("oc_auth_x", "auth_key"),
+        ("oc_device_x", "device"),
         ("oc_poll_x", "poll"),
         ("oc_scim_x", "directory_sync"),
         ("oc_key_x", "managing"),

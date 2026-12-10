@@ -1,13 +1,14 @@
 """The OneCLI SDK for Python.
 
 ``OneCLI`` (and ``AsyncOneCLI``) is the owner part, made with a managing key:
-it manages vaults, their services, identities and their auth keys, agent
+it manages vaults, their services, machines and their auth keys, agent
 sessions, access requests and approvals. ``OneCLI.identity()`` is the identity
-part, made with an identity's auth key: it starts agent sessions and can
-manage nothing. ``OneCLI.agent_session()`` is an agent session's own part, made
-with the session's token: it sees the services the session was given, never a
-value, and asks a person for more. ``OneCLI.request_session()`` asks a person
-to start a session, with no key at all.
+part, made with a machine's auth key or a device key: it starts agent
+sessions and can manage nothing. ``OneCLI.agent_session()`` is an agent
+session's own part, made with the session's token: it sees the services the
+session was given, never a value, and asks a person for more.
+``OneCLI.request_session()`` asks a person to start a session, with no key at
+all.
 
 The API's shapes are in :mod:`onecli.types`. The gateway's error bodies are in
 :mod:`onecli.gateway`.
@@ -22,8 +23,8 @@ from onecli._async._resources import (
     AsyncAgentSessions,
     AsyncApprovals,
     AsyncAuthKeys,
-    AsyncIdentities,
     AsyncKeys,
+    AsyncMachines,
     AsyncOrgRules,
     AsyncServiceReads,
     AsyncServices,
@@ -41,8 +42,8 @@ from onecli._sync._resources import (
     AgentSessions,
     Approvals,
     AuthKeys,
-    Identities,
     Keys,
+    Machines,
     OrgRules,
     ServiceReads,
     Services,
@@ -82,8 +83,8 @@ __all__ = [
     "AsyncAgentSessions",
     "AsyncApprovals",
     "AsyncAuthKeys",
-    "AsyncIdentities",
     "AsyncKeys",
+    "AsyncMachines",
     "AsyncOneCLI",
     "AsyncOneCLIAgentSession",
     "AsyncOneCLIIdentity",
@@ -96,8 +97,8 @@ __all__ = [
     "AuthKeys",
     "CreatedAuthKey",
     "GatewayError",
-    "Identities",
     "Keys",
+    "Machines",
     "NotGiven",
     "OneCLI",
     "OneCLIAgentSession",
