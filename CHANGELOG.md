@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/onecli/python-sdk/compare/v0.4.0...v0.5.0) (2026-12-10)
+
+
+### Features
+
+* machines replace identities, and the identity part takes a device key ([#11](https://github.com/onecli/python-sdk/issues/11)) ([caea2ba](https://github.com/onecli/python-sdk/commit/caea2baf05dbe36d262e4867029042308113fb3d))
+
 ## [0.4.0](https://github.com/onecli/python-sdk/compare/v0.3.0...v0.4.0) (2026-12-10)
 
 
