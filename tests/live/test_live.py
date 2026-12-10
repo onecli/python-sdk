@@ -54,12 +54,11 @@ from onecli.types import (
     SessionCheck,
     Vault,
 )
+from tests.live._helpers import KEY, URL, make_vault_with
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-URL = os.environ.get("ONECLI_LIVE_URL", "")
-KEY = os.environ.get("ONECLI_LIVE_KEY", "")
 APPROVE_KEY = os.environ.get("ONECLI_LIVE_KEY_APPROVE", "")
 OTHER_KEY = os.environ.get("ONECLI_LIVE_KEY_OTHER", "")
 OK = 200
@@ -186,24 +185,6 @@ def made(oc: OneCLI) -> Iterator[Made]:
         assert [v.id for v in oc.vaults.iterate(q=made.tag)] == []
         made.cleanup.append(f"vault {vault.id}: 404, none named {made.tag} left")
     print("live cleanup:\n  " + "\n  ".join(made.cleanup))  # noqa: T201 - the report of the run
-
-
-def make_vault_with(raw: httpx2.Client, bearer: str) -> httpx2.Response:
-    """A managing call sent by hand with any bearer: the SDK's identity part has no such call.
-
-    The server should refuse it. One that makes the vault does not keep it:
-    the vault is deleted with the owner key when there is one, and the
-    caller's check of the answer still fails.
-    """
-    answer = raw.post(
-        f"{URL}/v2/vaults",
-        headers={"Authorization": f"Bearer {bearer}"},
-        json={"name": "sdk-live-never-made"},
-    )
-    if answer.is_success and KEY:
-        with OneCLI(key=KEY, url=URL) as owner, contextlib.suppress(OneCLIError, ValueError):
-            owner.vaults.delete(Vault.model_validate(answer.json()).id)
-    return answer
 
 
 def key_service(oc: OneCLI, made: Made, name: str, host: str) -> Service:

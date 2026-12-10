@@ -23,12 +23,11 @@ import httpx2
 import pytest
 
 from onecli import AgentSession, OneCLI, OneCLIError, OneCLIIdentity
-from tests.live.test_live import make_vault_with
+from tests.live._helpers import URL, make_vault_with
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-URL = os.environ.get("ONECLI_LIVE_URL", "")
 AUTH_KEY = os.environ.get("ONECLI_LIVE_AUTH_KEY", "")
 FORBIDDEN = 403
 
