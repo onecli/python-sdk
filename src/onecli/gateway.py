@@ -137,17 +137,14 @@ class ServiceNeedsReconnectError(TypedDict):
 class NotInSessionError(TypedDict):
     """401/403 (the upstream status is kept): the vault has a service for this host.
 
-    The session does not include it. Run ``request_command`` to ask your
-    person for it, or call ``OneCLI.agent_session().request(service=...)``
-    with ``service_id``. ``manage_url`` opens the session's page, where a
-    person can add it.
+    The session does not include it. ``manage_url`` opens the session's
+    page, where a person can add it.
     """
 
     error: Literal["not_in_session"]
     message: str
     provider: str
     service_id: str
-    request_command: str
     manage_url: str
 
 
@@ -184,15 +181,14 @@ class PermissionNeverError(TypedDict):
 class NoServiceError(TypedDict):
     """401/403 (the upstream status is kept): the vault has nothing for this host.
 
-    Run ``request_command`` to ask your person for it. For a known app,
-    ``provider`` and ``connect_url`` are set. For any other host, ``path``
-    and ``secret_url`` are.
+    A person can add it. For a known app, ``provider`` and ``connect_url``
+    (where a person connects it) are set. For any other host, ``path`` and
+    ``secret_url`` (where a person adds a key for it) are.
     """
 
     error: Literal["no_service"]
     message: str
     hostname: str
-    request_command: str
     provider: NotRequired[str]
     path: NotRequired[str]
     connect_url: NotRequired[str]

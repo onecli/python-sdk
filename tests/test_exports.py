@@ -14,14 +14,12 @@ EXPORTS = [
     "SERVICES_HEADER",
     "SERVICE_ID_HEADER",
     "TOKEN_PREFIXES",
-    "AccessRequests",
     "Activities",
     "AgentSession",
     "AgentSessionRequest",
     "AgentSessions",
     "Approvals",
     "AuthKeys",
-    "AsyncAccessRequests",
     "AsyncActivities",
     "AsyncAgentSession",
     "AsyncAgentSessionRequest",
@@ -77,7 +75,7 @@ def test_every_exported_name_is_there() -> None:
 
 def test_every_sync_class_has_its_async_twin_with_the_same_public_names() -> None:
     twins = [name for name in EXPORTS if f"Async{name}" in EXPORTS]
-    assert len(twins) == 18
+    assert len(twins) == 17
 
     def public(cls: object) -> list[str]:
         return sorted(name for name in dir(cls) if not name.startswith("_"))

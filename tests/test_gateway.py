@@ -79,7 +79,6 @@ class TestParseGatewayError:
                 "does not include it.",
                 "provider": "gmail",
                 "service_id": "svc_1",
-                "request_command": "onecli request svc_1",
                 "manage_url": f"{DASH}/v/vlt_1?session=ses_1",
             }
         )
@@ -87,7 +86,6 @@ class TestParseGatewayError:
         assert parsed["error"] == "not_in_session"
         if parsed["error"] == "not_in_session":
             assert parsed["service_id"] == "svc_1"
-            assert parsed["request_command"] == "onecli request svc_1"
             assert parsed["manage_url"].endswith("?session=ses_1")
 
     def test_narrows_permission_not_set_with_the_page_where_it_is_set(self) -> None:
@@ -163,7 +161,6 @@ class TestParseGatewayError:
                 "message": "Gmail is not in this agent session's vault.",
                 "provider": "gmail",
                 "hostname": "gmail.googleapis.com",
-                "request_command": "onecli request gmail",
                 "connect_url": f"{DASH}/v/vlt_1?add=gmail",
             }
         )
@@ -173,7 +170,6 @@ class TestParseGatewayError:
                 "message": "Nothing in this agent session's vault serves api.stripe.com.",
                 "hostname": "api.stripe.com",
                 "path": "/v1/charges",
-                "request_command": "onecli request api.stripe.com",
                 "secret_url": f"{DASH}/v/vlt_1?add=api%2Estripe%2Ecom",
             }
         )
@@ -181,9 +177,7 @@ class TestParseGatewayError:
         assert host is not None
         assert app["error"] == "no_service"
         if app["error"] == "no_service" and host["error"] == "no_service":
-            assert app["request_command"] == "onecli request gmail"
             assert "secret_url" not in app
-            assert host["request_command"] == "onecli request api.stripe.com"
             assert "provider" not in host
 
     def test_rejects_the_management_api_error_envelope(self) -> None:

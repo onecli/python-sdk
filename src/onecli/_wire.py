@@ -41,7 +41,6 @@ __all__ = [
     "api_error",
     "check_idempotency_key",
     "check_timeout",
-    "check_wait",
     "decode",
     "json_body",
     "normalize_base_url",
@@ -172,18 +171,6 @@ def check_timeout(timeout: object) -> float:
         msg = "The timeout must be a number of seconds above 0."
         raise OneCLIError(msg)
     return float(timeout)
-
-
-def check_wait(seconds: object, name: str) -> float:
-    """Refuse a wait that is not a number of seconds, 0 or more."""
-    if (
-        isinstance(seconds, bool)
-        or not isinstance(seconds, int | float)
-        or not 0 <= seconds < float("inf")
-    ):
-        msg = f"{name} must be a number of seconds, 0 or more."
-        raise OneCLIError(msg)
-    return float(seconds)
 
 
 def check_idempotency_key(key: object) -> str:

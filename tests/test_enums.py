@@ -20,7 +20,7 @@ SPEC = Path(__file__).resolve().parents[1] / "openapi" / "v2.json"
 
 # The SDK's name, and where the spec states the same enum.
 PINNED: dict[str, list[tuple[str, ...]]] = {
-    "ServiceKind": [("Service", "kind"), ("AccessRequestService", "kind")],
+    "ServiceKind": [("Service", "kind")],
     "ServiceState": [("Service", "state")],
     "AgentSessionStatus": [
         ("AgentSession", "status"),
@@ -30,8 +30,6 @@ PINNED: dict[str, list[tuple[str, ...]]] = {
     ],
     "AgentSessionServiceKind": [("AgentSessionService", "kind")],
     "IdentityKind": [("OwnIdentity", "identity", "kind"), ("AgentSessionStartingIdentity", "kind")],
-    "AccessRequestKind": [("AccessRequest", "kind")],
-    "AccessRequestStatus": [("AccessRequest", "status")],
     "ApprovalDecision": [("ApprovalDecision", "decision")],
     "OrgRuleAction": [("OrgRuleCreate", "action"), ("OrgRuleUpdate", "action")],
     "RateLimitWindow": [("OrgRuleCreate", "rateLimitWindow")],

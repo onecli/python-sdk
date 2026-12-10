@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import os
 import re
-from typing import TYPE_CHECKING, ClassVar, Final, Literal, NoReturn, Self, cast, overload
+from typing import TYPE_CHECKING, ClassVar, Final, Literal, NoReturn, Self
 
 from onecli._errors import OneCLIApiError, OneCLIError
-from onecli._js import JS_SPACE_CLASS, js_length, js_trim
+from onecli._js import JS_SPACE_CLASS, js_length
 from onecli._keys import (
     assert_auth_key,
     assert_owner_key,
@@ -16,10 +16,8 @@ from onecli._keys import (
     blank_is_empty,
     is_text,
 )
-from onecli._lifetime import MAX_TTL_SECONDS
 from onecli._retry import DEFAULT_MAX_RETRIES
 from onecli._session_env import DEFAULT_HOME, check_home
-from onecli._sync import _io
 from onecli._sync._agent_session import (
     SandboxSession,
     end_own_session,
@@ -28,7 +26,6 @@ from onecli._sync._agent_session import (
 from onecli._sync._http import Http
 from onecli._sync._io import Lock
 from onecli._sync._resources import (
-    AccessRequests,
     Activities,
     AgentSessions,
     Approvals,
@@ -48,12 +45,9 @@ from onecli._wire import (
     DEFAULT_URL,
     ResponseHook,
     Secret,
-    check_wait,
     decode,
-    seg,
 )
 from onecli.types import (
-    AccessRequest,
     AgentSessionSelf,
     Health,
     IdentitySelf,
@@ -77,14 +71,6 @@ _CHECK_URL_RE: Final = re.compile(rf"[Hh][Tt][Tt][Pp][Ss]?://[^{JS_SPACE_CLASS}/
 _MAX_CHECK_URL: Final = 8192
 _UNAVAILABLE: Final = 503
 _TOO_MANY: Final = 429
-# How often wait_for_request reads the request, and how long it waits unless
-# told otherwise: 15 minutes, as `onecli request` does.
-_REQUEST_POLL_MS: Final = 3_000
-_REQUEST_WAIT_SECONDS: Final = 900.0
-_SERVICE_MAX: Final = 255
-_MORE_SECONDS_MIN: Final = 60
-_REASON_MAX: Final = 500
-_PENDING: Final = "pending"
 
 
 def _env(name: str) -> str | None:
@@ -144,9 +130,9 @@ class _AsyncPart:
 class OneCLIAgentSession(_AsyncPart):
     """An agent session's own part: what an agent can do with its session's token.
 
-    It sees the services the session was given, never a value. It can ask a
-    person for one more service or for more time, and it can end itself. It
-    can never start, change or extend a session. Close it with ``close()``
+    It sees the services the session was given, never a value, checks a
+    call, and can end itself. It can never start, change or extend a
+    session, and it cannot ask for more: a person adds a service. Close it with ``close()``
     or ``with`` when done: closing does not end the session.
     """
 
@@ -299,141 +285,6 @@ class OneCLIAgentSession(_AsyncPart):
             return SessionCheckUnknown(decision="unknown", reason=error.reason)
         return decode(SessionCheck, data)
 
-    @overload
-    def request(
-        self,
-        *,
-        service: str,
-        more_seconds: None = None,
-        reason: str | None = None,
-        timeout: float | None = None,
-        max_retries: int | None = None,
-    ) -> AccessRequest: ...
-
-    @overload
-    def request(
-        self,
-        *,
-        more_seconds: int,
-        service: None = None,
-        reason: str | None = None,
-        timeout: float | None = None,
-        max_retries: int | None = None,
-    ) -> AccessRequest: ...
-
-    def request(
-        self,
-        *,
-        service: str | None = None,
-        more_seconds: int | None = None,
-        reason: str | None = None,
-        timeout: float | None = None,
-        max_retries: int | None = None,
-    ) -> AccessRequest:
-        """Ask this session's person for one more service, or for more time.
-
-        Give exactly one: ``service`` is a service's id, an app's id (like
-        ``github``) or a host, and ``more_seconds`` is how much longer the
-        session should run, 60 seconds to 90 days. ``reason`` is shown to
-        the person as plain text, 500 characters at most. Show them the
-        answer's ``url``, then follow it with ``wait_for_request``. Asking
-        for the same thing again while the first request waits answers the
-        first one. It never asks for a key, and a person answers it: the
-        session cannot.
-
-        Sent once, or again only when the server was too busy to start it
-        (429): the server takes no Idempotency-Key here.
-        """
-        wanted = js_trim(service) if isinstance(service, str) else None
-        if (wanted is None) == (more_seconds is None):
-            msg = "request: ask for a service or for more_seconds, and not both."
-            raise OneCLIError(msg)
-        if wanted is not None and not 0 < js_length(wanted) <= _SERVICE_MAX:
-            msg = (
-                "request: name a service by its id, an app like github or a host "
-                "like api.example.com."
-            )
-            raise OneCLIError(msg)
-        if more_seconds is not None and (
-            type(more_seconds) is not int
-            or not _MORE_SECONDS_MIN <= more_seconds <= MAX_TTL_SECONDS
-        ):
-            msg = (
-                "request: more_seconds must be a whole number of seconds from "
-                f"{_MORE_SECONDS_MIN} to {MAX_TTL_SECONDS} (90 days)."
-            )
-            raise OneCLIError(msg)
-        said = cast("object", reason)
-        if said is not None and not (isinstance(said, str) and 0 < js_length(said) <= _REASON_MAX):
-            msg = "request: the reason must be 1 to 500 characters, or left out."
-            raise OneCLIError(msg)
-        body: dict[str, object] = (
-            {"moreSeconds": more_seconds} if wanted is None else {"service": wanted}
-        )
-        if reason is not None:
-            body["reason"] = reason
-        data = self._http.json(
-            "POST", "/v2/access-requests", body=body, timeout=timeout, max_retries=max_retries
-        )
-        return decode(AccessRequest, data)
-
-    def get_request(
-        self, request_id: str, *, timeout: float | None = None, max_retries: int | None = None
-    ) -> AccessRequest:
-        """One of this session's own access requests, with its state."""
-        data = self._http.json(
-            "GET",
-            f"/v2/access-requests/{seg(request_id)}",
-            timeout=timeout,
-            max_retries=max_retries,
-        )
-        return decode(AccessRequest, data)
-
-    def wait_for_request(
-        self,
-        request_id: str,
-        *,
-        timeout_seconds: float | None = None,
-    ) -> AccessRequest:
-        """Read an access request every 3 seconds until a person has answered it.
-
-        Answers the request once its ``status`` is no longer ``pending``, or
-        as it is, still ``pending``, when ``timeout_seconds`` (default 900, as
-        ``onecli request``) has passed. It never raises for ``denied`` or
-        ``expired``: read ``status``. A read the server was too busy for
-        (429) waits as long as the server says and goes on, and any other
-        failure is raised. Each read uses the client's own ``timeout`` and
-        ``max_retries``.
-        Cancel the call to stop waiting sooner.
-        """
-        seconds = check_wait(
-            _REQUEST_WAIT_SECONDS if timeout_seconds is None else timeout_seconds,
-            "wait_for_request: timeout_seconds",
-        )
-        # Read here, not bound at import, so a test can hand in its own clock.
-        clock = _io.REAL_CLOCK
-        deadline = clock.now() + seconds * 1000
-        poll_every_ms = float(_REQUEST_POLL_MS)
-        while True:
-            found: AccessRequest | None = None
-            try:
-                found = self.get_request(request_id)
-            except OneCLIApiError as error:
-                # Too many reads: wait as long as the server says, and go on.
-                if error.status_code != _TOO_MANY:
-                    raise
-                poll_every_ms = max(poll_every_ms, (error.retry_after or 0) * 1000.0)
-            else:
-                if getattr(found, "status", None) != _PENDING:
-                    return found
-            left = deadline - clock.now()
-            if left <= 0:
-                if found is not None:
-                    return found
-                msg = "The wait for the access request ended before the server answered a read."
-                raise OneCLIError(msg)
-            clock.sleep(min(poll_every_ms, left))
-
     def end(self, *, timeout: float | None = None, max_retries: int | None = None) -> None:
         """End this session.
 
@@ -527,7 +378,7 @@ class OneCLI(_AsyncPart):
     """The owner part: made with a managing key.
 
     It manages vaults, their services, machines and their auth keys, agent
-    sessions, access requests and approvals on ``/v2``.
+    sessions and approvals on ``/v2``.
     ``OneCLI.identity()`` makes the identity part, and
     ``OneCLI.agent_session()`` a session's own part. Close it with
     ``close()`` or ``with`` when done.
@@ -536,7 +387,6 @@ class OneCLI(_AsyncPart):
     vaults: Vaults
     services: Services
     agent_sessions: AgentSessions
-    access_requests: AccessRequests
     approvals: Approvals
     keys: Keys
     machines: Machines
@@ -598,7 +448,6 @@ class OneCLI(_AsyncPart):
         self.vaults = Vaults(self._http)
         self.services = Services(self._http)
         self.agent_sessions = AgentSessions(self._http)
-        self.access_requests = AccessRequests(self._http)
         self.approvals = Approvals(self._http)
         self.keys = Keys(self._http)
         self.machines = Machines(self._http)
