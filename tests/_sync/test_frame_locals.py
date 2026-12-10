@@ -24,8 +24,9 @@ from onecli import (
     OneCLIAgentSession,
     OneCLIApiError,
     OneCLIError,
+    OneCLIIdentity,
 )
-from onecli._keys import assert_owner_key, assert_session_token, key_kind
+from onecli._keys import assert_auth_key, assert_owner_key, assert_session_token, key_kind
 from onecli._session_env import build_session_env
 from onecli._sync._http import Http
 from onecli._wire import HiddenBody, Secret
@@ -43,9 +44,10 @@ URL = "https://api.test"
 KEY = "_".join(["oc", "key", "framelocals0123456789"])
 TOKEN = "_".join(["oc", "agent", "framelocals0123456789"])
 POLL = "_".join(["oc", "poll", "framelocals0123456789"])
+AUTH_KEY = "_".join(["oc", "auth", "framelocals0123456789"])
 # A key of the caller's own, with no shape redact could know.
 VALUE = "-".join(["sk", "live", "framelocals0123456789"])
-SECRETS = (KEY, TOKEN, POLL, VALUE)
+SECRETS = (KEY, TOKEN, POLL, AUTH_KEY, VALUE)
 
 BAD_GATEWAY = {"address": "not an address", "scheme": "ftp"}
 STARTED = {"id": "ses_1", "name": "box", "vaultId": "vlt_1", "token": TOKEN, "expiresAt": None}
@@ -120,13 +122,17 @@ def owner() -> OneCLI:
     return OneCLI(key=KEY, url=URL, max_retries=0)
 
 
+def identity() -> OneCLIIdentity:
+    return OneCLI.identity(auth_key=AUTH_KEY, url=URL, max_retries=0)
+
+
 def down(_call: RecordedCall) -> httpx2.Response:
     return json_answer(500, v2_error("internal", "Down."))
 
 
 def not_json(_call: RecordedCall) -> httpx2.Response:
-    # A body that is not JSON and holds a token all the same.
-    return httpx2.Response(200, content=f"<html>{TOKEN}</html>".encode())
+    # A body that is not JSON and holds a token and an auth key all the same.
+    return httpx2.Response(200, content=f"<html>{TOKEN} {AUTH_KEY}</html>".encode())
 
 
 @pytest.mark.parametrize("answer", [lost, down, not_json], ids=["no answer", "500", "not JSON"])
@@ -160,6 +166,30 @@ class TestACallThatFails:
         assert shown(failure(me.status)) == []
         # A 500 fails the end. No answer and a body that is not JSON do too.
         assert shown(failure(me.end)) == []
+
+    def test_with_an_auth_key_shows_no_auth_key(
+        self, monkeypatch: pytest.MonkeyPatch, answer: Answer
+    ) -> None:
+        record(monkeypatch, answer)
+        own = identity()
+
+        def start() -> object:
+            return own.agent_sessions.create(services="all")
+
+        assert shown(failure(own.me)) == []
+        assert shown(failure(own.vaults.list)) == []
+        assert shown(failure(start)) == []
+
+    def test_that_makes_an_auth_key_shows_no_key(
+        self, monkeypatch: pytest.MonkeyPatch, answer: Answer
+    ) -> None:
+        record(monkeypatch, answer)
+        keys = owner().auth_keys
+
+        def create() -> object:
+            return keys.create("idn_1", name="runner")
+
+        assert shown(failure(create)) == []
 
 
 def nested(status: int) -> Answer:
@@ -368,6 +398,13 @@ class TestAClientThatIsRefused:
             lambda: OneCLI.agent_session(token=TOKEN + " x", url=URL),
             lambda: OneCLI.agent_session(token=TOKEN, url="ftp://api.test"),
             lambda: OneCLI.agent_session(token=TOKEN, url=URL, max_retries=-1),
+            lambda: OneCLI(key=AUTH_KEY, url=URL),
+            lambda: OneCLI.agent_session(token=AUTH_KEY, url=URL),
+            lambda: OneCLI.identity(auth_key=KEY, url=URL),
+            lambda: OneCLI.identity(auth_key=TOKEN, url=URL),
+            lambda: OneCLI.identity(auth_key=AUTH_KEY + "-x", url=URL),
+            lambda: OneCLI.identity(auth_key=AUTH_KEY, url="ftp://api.test"),
+            lambda: OneCLI.identity(auth_key=AUTH_KEY, url=URL, timeout=0),
         ],
         ids=[
             "a token as the key",
@@ -377,9 +414,16 @@ class TestAClientThatIsRefused:
             "a token with a space",
             "a token and a bad address",
             "a token and a bad retry count",
+            "an auth key as the key",
+            "an auth key as the token",
+            "a key as the auth key",
+            "a token as the auth key",
+            "an auth key with a dash",
+            "an auth key and a bad address",
+            "an auth key and a bad timeout",
         ],
     )
-    def test_shows_neither_the_key_nor_the_token(self, make: Callable[[], object]) -> None:
+    def test_shows_no_key_token_or_auth_key(self, make: Callable[[], object]) -> None:
         with pytest.raises(OneCLIError) as caught:
             make()
         assert shown(caught.value) == []
@@ -392,8 +436,12 @@ class TestAClientThatIsRefused:
                 lambda: OneCLI.agent_session(token=_not_text(TOKEN), url=URL),
                 "token must be a str, not bytes",
             ),
+            (
+                lambda: OneCLI.identity(auth_key=_not_text(AUTH_KEY), url=URL),
+                "auth_key must be a str, not bytes",
+            ),
         ],
-        ids=["a key as bytes", "a token as bytes"],
+        ids=["a key as bytes", "a token as bytes", "an auth key as bytes"],
     )
     def test_refuses_bytes_and_shows_no_part_of_them(
         self, make: Callable[[], object], words: str
@@ -410,6 +458,7 @@ class TestAClientThatIsRefused:
         assert "framelocals" not in printed
         assert "oc_key_fr" not in printed
         assert "oc_agent_fr" not in printed
+        assert "oc_auth_fr" not in printed
 
 
 class TestASessionWhoseAnswerCannotBeUsed:
@@ -441,6 +490,53 @@ class TestASessionWhoseAnswerCannotBeUsed:
         session = OneCLI.agent_session(token=TOKEN, url=URL, max_retries=0).sandbox()
         error = failure(session.end)
         assert isinstance(error, OneCLIApiError)
+        assert shown(error) == []
+
+
+class TestANewAuthKey:
+    def test_shows_no_key_where_a_traceback_prints_the_answer(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        created = {
+            "id": "ak_1",
+            "name": "runner",
+            "createdAt": "2026-12-07T12:00:00.000Z",
+            "expiresAt": "2027-03-07T12:00:00.000Z",
+            "lastUsedAt": None,
+            "key": AUTH_KEY,
+        }
+        record(monkeypatch, in_order(json_answer(201, created), down))
+        keys = owner().auth_keys
+        made = keys.create("idn_1", name="runner")
+        assert made.key == AUTH_KEY
+
+        # A caller's own frame that holds the answer, as a crash reporter prints it.
+        def use() -> object:
+            held = made
+            keys.list("idn_1")
+            return held
+
+        error = failure(use)
+        assert shown(error) == []
+        printed = "".join(
+            traceback.TracebackException.from_exception(error, capture_locals=True).format()
+        )
+        assert "held = CreatedAuthKey(id='ak_1'" in printed
+        assert "oc_auth_fr" not in printed
+
+    @pytest.mark.parametrize("secret", [KEY, TOKEN], ids=["a managing key", "a token"])
+    def test_shows_no_part_of_an_answer_that_is_refused_for_holding_no_auth_key(
+        self, monkeypatch: pytest.MonkeyPatch, secret: str
+    ) -> None:
+        # Another kind of secret where the auth key should be: refused, and never shown.
+        record(monkeypatch, in_order(json_answer(201, {"id": "ak_1", "key": secret})))
+        keys = owner().auth_keys
+
+        def create() -> object:
+            return keys.create("idn_1", name="runner")
+
+        error = failure(create)
+        assert "OneCLI answered without the auth key." in str(error)
         assert shown(error) == []
 
 
@@ -480,6 +576,9 @@ def test_the_checks_of_a_key_never_raise_from_a_frame_that_holds_it() -> None:
     with pytest.raises(OneCLIError, match="needs an agent session's token") as caught:
         assert_session_token(Secret(_not_text(TOKEN)))
     assert shown(caught.value) == []
+    with pytest.raises(OneCLIError, match="needs an identity's auth key") as caught:
+        assert_auth_key(Secret(_not_text(AUTH_KEY)))
+    assert shown(caught.value) == []
 
 
 def test_the_check_itself_sees_a_secret_in_a_frame_of_the_sdk() -> None:
@@ -496,7 +595,16 @@ def test_the_check_itself_sees_a_secret_in_a_frame_of_the_sdk() -> None:
     assert shown(caught.value) == ["build_session_env: session_id", "printed: oc_key_fr"]
 
 
-@pytest.mark.parametrize("made", [OneCLI, OneCLIAgentSession, AgentSessionRequest, Http])
+@pytest.mark.parametrize(
+    "made",
+    [
+        OneCLI,
+        OneCLIAgentSession,
+        OneCLIIdentity,
+        AgentSessionRequest,
+        Http,
+    ],
+)
 def test_an_object_whose_making_was_refused_still_prints(made: type[object]) -> None:
     # A traceback prints the half-made object. Python 3.11 does not guard a repr that raises.
     half = object.__new__(made)

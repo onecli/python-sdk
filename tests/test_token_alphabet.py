@@ -8,7 +8,7 @@ import pytest
 
 from onecli import OneCLI, OneCLIError
 from onecli._errors import redact
-from onecli._keys import assert_session_token
+from onecli._keys import assert_auth_key, assert_session_token
 from onecli._session_env import DEFAULT_HOME, build_session_env
 from onecli._tokens import TOKEN_CHARS
 from onecli._wire import Secret
@@ -19,6 +19,7 @@ from onecli._wire import Secret
 ID = "abcdefgh2345"
 SECRET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefg"
 TOKEN = "_".join(["oc", "agent", ID, SECRET])
+AUTH_KEY = "_".join(["oc", "auth", ID, SECRET])
 
 
 def env_of(token: str) -> dict[str, str]:
@@ -43,6 +44,26 @@ class TestOneAlphabetForAToken:
         assert_session_token(Secret(TOKEN))
         assert env_of(TOKEN)["ONECLI_AGENT_TOKEN"] == TOKEN
         assert redact(f"before {TOKEN} after") == "before [redacted] after"
+
+    def test_an_auth_key_of_the_real_shape_passes_its_check_and_is_hidden_whole(self) -> None:
+        assert_auth_key(Secret(AUTH_KEY))
+        assert repr(OneCLI.identity(auth_key=AUTH_KEY, url="https://api.test")) == (
+            "OneCLIIdentity(url='https://api.test')"
+        )
+        assert redact(f"before {AUTH_KEY} after") == "before [redacted] after"
+        assert redact(f"https://api.test/v2/identity?key={AUTH_KEY}") == (
+            "https://api.test/v2/identity?key=[redacted]"
+        )
+
+    @pytest.mark.parametrize("extra", [".", "-"])
+    def test_refuses_an_auth_key_with_another_character(self, extra: str) -> None:
+        # What the check lets through is hidden whole.
+        bad = f"{AUTH_KEY}{extra}tail"
+        with pytest.raises(OneCLIError, match="The auth key has characters a key never has"):
+            assert_auth_key(Secret(bad))
+        with pytest.raises(OneCLIError, match="The auth key has characters a key never has"):
+            OneCLI.identity(auth_key=bad, url="https://api.test")
+        assert redact(bad) == f"[redacted]{extra}tail"
 
     # What a check lets through, redact hides whole: a character redact stops
     # at is a character both checks refuse.

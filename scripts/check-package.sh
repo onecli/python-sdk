@@ -215,21 +215,25 @@ cat > "$tmp/consumer/consumer.py" << 'EOF'
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import Literal
 
 from onecli import (
     AgentSession,
     AgentSessionRequest,
+    AgentSessions,
     AsyncAgentSession,
     AsyncOneCLI,
+    CreatedAuthKey,
     OneCLI,
     OneCLIAgentSession,
     OneCLIApiError,
     OneCLIError,
+    OneCLIIdentity,
     ResponseInfo,
     SandboxSession,
 )
 from onecli.gateway import SERVICE_ID_HEADER, GatewayError, parse_gateway_error
-from onecli.types import AccessRequest, AgentSessionDetails, Page, Service, Vault
+from onecli.types import AccessRequest, AgentSessionDetails, Identity, Page, Service, Vault
 
 
 def log(info: ResponseInfo) -> None:
@@ -279,6 +283,40 @@ def manage(key: str) -> str:
             onecli.access_requests.allow(request.id)
         onecli.agent_sessions.end(details.id)
         return details.status
+
+
+def make_auth_key(key: str) -> str:
+    with OneCLI(key=key) as onecli:
+        # The bare name is the owner part's: a start there names a vault.
+        sessions: AgentSessions = onecli.agent_sessions
+        sessions.list(identity="idn_1")
+        identity: Identity = onecli.identities.create("v1", name="nightly-ci")
+        made: CreatedAuthKey = onecli.auth_keys.create(identity.id, name="runner", expires_in_days=30)
+        onecli.auth_keys.revoke(identity.id, made.id, end_sessions=True)
+        onecli.keys.revoke("k1", revoke_auth_keys=True)
+        return made.key
+
+
+def start_as_identity(auth_key: str) -> list[str]:
+    me: OneCLIIdentity = OneCLI.identity(auth_key=auth_key)
+    # A vault's identity may name no vault: the type in the brackets says so.
+    sessions: AgentSessions[Literal[True]] = me.agent_sessions
+    with me, sessions.create(services="all", ttl_seconds=900) as session:
+        same: AgentSession = session
+        named = me.agent_sessions.create(vault_name="Production", services=["svc_1"])
+        named.end()
+        own = me.me()
+        vaults = [vault.id for vault in me.vaults.iterate()]
+        services = [service.id for service in me.services.list(vaults[0]).data]
+        return [same.id, own.identity.id, own.auth_key.expires_at, *vaults, *services]
+
+
+async def start_as_identity_async(auth_key: str) -> str:
+    async with (
+        AsyncOneCLI.identity(auth_key=auth_key) as me,
+        await me.agent_sessions.create(services="all") as session,
+    ):
+        return session.id + (await me.me()).organization.id
 
 
 def ask() -> str:

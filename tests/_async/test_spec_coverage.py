@@ -1,7 +1,7 @@
 """Pins the SDK to the server's API description (openapi/v2.json).
 
 The port of node-sdk's test/spec-coverage.test.ts. It calls every public method
-of both parts once against a stub, then checks the recorded calls against the
+of the three parts once against a stub, then checks the recorded calls against the
 operations of the spec. A wrong path fails. So does a new operation that nobody
 looked at: add a method for it, or name it in NOT_COVERED with the reason.
 """
@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Literal, cast
 import pytest
 from pydantic import BaseModel
 
-from onecli import AsyncOneCLI, AsyncOneCLIAgentSession
+from onecli import AsyncOneCLI, AsyncOneCLIAgentSession, AsyncOneCLIIdentity
 from onecli.types import NetworkTarget
 from tests._async.recording import fake_clock, record
 from tests.stubs import RecordedCall, json_answer
@@ -34,8 +34,9 @@ SPEC = Path(__file__).resolve().parents[2] / "openapi" / "v2.json"
 # Made from parts, so no key-shaped text is in this file.
 KEY = "_".join(["oc", "key", "speccoverage0123456789"])
 TOKEN = "_".join(["oc", "agent", "speccoverage0123456789"])
+AUTH_KEY = "_".join(["oc", "auth", "speccoverage0123456789"])
 # One body that every SDK method can read: a page, a session with its own vault and
-# gateway, an access request that a person answered.
+# gateway, an access request that a person answered, a new auth key with its key.
 BODY: dict[str, object] = {
     "data": [],
     "nextCursor": None,
@@ -45,6 +46,7 @@ BODY: dict[str, object] = {
     "status": "allowed",
     "vault": {"id": "v1", "name": "Prod"},
     "gateway": {"address": "gateway.test:443", "scheme": "https"},
+    "key": AUTH_KEY,
 }
 
 # A started agent session request, and the session its poll collects.
@@ -100,7 +102,7 @@ OWNER_CALLS: dict[str, Callable[[AsyncOneCLI], Awaitable[object]]] = {
     "services.get_permissions": lambda oc: oc.services.get_permissions("i1"),
     "services.set_permissions": lambda oc: oc.services.set_permissions("i1", service="ask"),
     "agent_sessions.list": lambda oc: oc.agent_sessions.list(
-        vault="v1", q="ci", service="svc_1", status="live", limit=5, cursor="c1"
+        vault="v1", q="ci", service="svc_1", status="live", identity="d1", limit=5, cursor="c1"
     ),
     "agent_sessions.iterate": lambda oc: drain(oc.agent_sessions.iterate()),
     "agent_sessions.get": lambda oc: oc.agent_sessions.get("s1"),
@@ -122,7 +124,21 @@ OWNER_CALLS: dict[str, Callable[[AsyncOneCLI], Awaitable[object]]] = {
     "keys.list": lambda oc: oc.keys.list(limit=5, cursor="c1"),
     "keys.iterate": lambda oc: drain(oc.keys.iterate()),
     "keys.get": lambda oc: oc.keys.get("k1"),
-    "keys.revoke": lambda oc: oc.keys.revoke("k1"),
+    "keys.revoke": lambda oc: oc.keys.revoke("k1", revoke_auth_keys=True),
+    "identities.list": lambda oc: oc.identities.list("v1", kind="computer", limit=5, cursor="c1"),
+    "identities.iterate": lambda oc: drain(oc.identities.iterate("v1")),
+    "identities.create": lambda oc: oc.identities.create(
+        "v1", name="ci", description="The nightly run."
+    ),
+    "identities.get": lambda oc: oc.identities.get("d1"),
+    "identities.update": lambda oc: oc.identities.update(
+        "d1", name="ci2", description=None, paused=True
+    ),
+    "identities.delete": lambda oc: oc.identities.delete("d1"),
+    "auth_keys.list": lambda oc: oc.auth_keys.list("d1", limit=5, cursor="c1"),
+    "auth_keys.iterate": lambda oc: drain(oc.auth_keys.iterate("d1")),
+    "auth_keys.create": lambda oc: oc.auth_keys.create("d1", name="runner", expires_in_days=30),
+    "auth_keys.revoke": lambda oc: oc.auth_keys.revoke("d1", "k1", end_sessions=True),
     "org_rules.list": lambda oc: oc.org_rules.list(),
     "org_rules.get": lambda oc: oc.org_rules.get("r1"),
     "org_rules.create": lambda oc: oc.org_rules.create(
@@ -152,10 +168,37 @@ SESSION_CALLS: dict[str, Callable[[AsyncOneCLIAgentSession], Awaitable[object]]]
     "end": lambda me: me.end(),
 }
 
+# Every public method of the identity part. Its groups are the owner part's own
+# classes, so the calls are made again here with an auth key: what the part
+# offers is checked by name, and each path against the spec.
+IDENTITY_CALLS: dict[str, Callable[[AsyncOneCLIIdentity], Awaitable[object]]] = {
+    "me": lambda me: me.me(),
+    "vaults.list": lambda me: me.vaults.list(q="pr", limit=5, cursor="c1"),
+    "vaults.iterate": lambda me: drain(me.vaults.iterate()),
+    "vaults.get": lambda me: me.vaults.get("v1"),
+    "vaults.get_by_name": lambda me: me.vaults.get_by_name("Prod"),
+    "vaults.sources": lambda me: me.vaults.sources("v1", limit=5, cursor="c1"),
+    "vaults.iterate_sources": lambda me: drain(me.vaults.iterate_sources("v1")),
+    "services.list": lambda me: me.services.list("v1", limit=5, cursor="c1"),
+    "services.iterate": lambda me: drain(me.services.iterate("v1")),
+    "agent_sessions.list": lambda me: me.agent_sessions.list(
+        vault="v1", q="ci", status="live", identity="d1"
+    ),
+    "agent_sessions.iterate": lambda me: drain(me.agent_sessions.iterate()),
+    "agent_sessions.get": lambda me: me.agent_sessions.get("s1"),
+    # No vault named: a vault's identity has one.
+    "agent_sessions.create": lambda me: me.agent_sessions.create(services="all"),
+    "agent_sessions.rename": lambda me: me.agent_sessions.rename("s1", name="x"),
+    "agent_sessions.extend": lambda me: me.agent_sessions.extend("s1", ttl_seconds=600),
+    "agent_sessions.add_service": lambda me: me.agent_sessions.add_service("s1", "i1"),
+    "agent_sessions.remove_service": lambda me: me.agent_sessions.remove_service("s1", "i1"),
+    "agent_sessions.end": lambda me: me.agent_sessions.end("s1"),
+}
+
 # Not walked, as node-sdk's toJSON and v1 are not: aclose makes no call,
-# agent_session makes the session's own part (walked by itself), and
-# request_session is the static call, made by itself below.
-NOT_WALKED = frozenset({"aclose", "agent_session", "request_session"})
+# identity and agent_session make the other two parts (each walked by itself),
+# and request_session is the static call, made by itself below.
+NOT_WALKED = frozenset({"aclose", "agent_session", "identity", "request_session"})
 
 # The operations of the spec that the SDK does not call, each with the reason.
 # The reasons come from what the spec says about the operation.
@@ -173,6 +216,14 @@ NOT_COVERED: dict[str, str] = {
     "GET /v2/audit": "signed-in session only: the audit log.",
     "GET /v2/counts": "no SDK call yet: totals for the dashboard's overview.",
     "POST /v2/keys": "signed-in session only: a key can never make a key.",
+    "GET /v2/computers": (
+        "the CLI's own: a person's own computers, which `onecli login` makes. One is "
+        "read, paused and removed with identities.get, update and delete."
+    ),
+    "DELETE /v2/identity/auth-key": (
+        "the CLI's own: `onecli logout` turns off the auth key `onecli login` made. "
+        "Any other auth key is refused there (409)."
+    ),
     "DELETE /v2/me/key": "the CLI's own: `onecli login` revokes the login key it replaces.",
     "GET /v2/me": "no SDK call yet: who the caller is and their organizations.",
     "PATCH /v2/me": "signed-in session only: a person changes their own name.",
@@ -215,6 +266,8 @@ class Operation(BaseModel, frozen=True):
     """The names of the query parameters the operation takes."""
     body: tuple[str, ...] | None
     """The names of the fields the operation's JSON body takes. None: it takes no body."""
+    security: tuple[str, ...]
+    """The names of the security schemes the operation takes."""
     idempotency_key: IdempotencyKey
     """What the operation says about an Idempotency-Key header: it takes one,
     it refuses one, it has no such header, or it says something this test does
@@ -243,6 +296,10 @@ def _query_names(operation: dict[str, object]) -> tuple[str, ...]:
         for p in _parameters(operation)
         if p.get("in") == "query" and isinstance(name := p.get("name"), str)
     )
+
+
+def _security_names(operation: dict[str, object]) -> tuple[str, ...]:
+    return tuple(name for scheme in _records(operation.get("security")) for name in scheme)
 
 
 def _idempotency_key_of(operation: dict[str, object]) -> IdempotencyKey:
@@ -314,6 +371,7 @@ def read_operations() -> list[Operation]:
                     template=template,
                     query=_query_names(operation),
                     body=_body_fields(spec or {}, operation),
+                    security=_security_names(operation),
                     idempotency_key=_idempotency_key_of(operation),
                 )
             )
@@ -366,6 +424,14 @@ def session() -> AsyncOneCLIAgentSession:
     return AsyncOneCLI.agent_session(token=TOKEN, url=URL)
 
 
+def identity() -> AsyncOneCLIIdentity:
+    return AsyncOneCLI.identity(auth_key=AUTH_KEY, url=URL)
+
+
+# The security scheme of the spec that each part's credential answers to.
+SCHEME_OF = {KEY: "userBearer", TOKEN: "agentSessionBearer", AUTH_KEY: "identityBearer"}
+
+
 OPERATIONS = read_operations()
 SPEC_KEYS = [o.key for o in OPERATIONS]
 
@@ -396,14 +462,38 @@ async def calls(monkeypatch: pytest.MonkeyPatch) -> list[RecordedCall]:
     await me.request(more_seconds=3600, reason="The work is not done.")
     for call in SESSION_CALLS.values():
         await call(me)
+    own = identity()
+    for call in IDENTITY_CALLS.values():
+        await call(own)
     return recorded
 
 
-async def test_calls_every_public_method_of_both_parts(calls: list[RecordedCall]) -> None:
+async def test_calls_every_public_method_of_the_three_parts(calls: list[RecordedCall]) -> None:
     assert sorted(OWNER_CALLS) == method_names(owner())
     assert sorted(SESSION_CALLS) == method_names(session())
+    assert sorted(IDENTITY_CALLS) == method_names(identity())
     # One call or more for each method.
-    assert len(calls) >= len(OWNER_CALLS) + len(SESSION_CALLS) + 3
+    assert len(calls) >= len(OWNER_CALLS) + len(SESSION_CALLS) + len(IDENTITY_CALLS) + 3
+
+
+async def test_sends_each_parts_credential_only_to_operations_that_take_it(
+    calls: list[RecordedCall],
+) -> None:
+    # The identity part offers a call only when the spec lets an auth key make
+    # it. The same holds for the other two parts and their credentials.
+    wrong: list[str] = []
+    by_identity = 0
+    for call in calls:
+        bearer = call.headers.get("authorization", "").removeprefix("Bearer ")
+        scheme = SCHEME_OF.get(bearer)
+        operation = operation_of(OPERATIONS, call)
+        if operation is None or scheme is None:
+            continue
+        by_identity += scheme == "identityBearer"
+        if scheme not in operation.security:
+            wrong.append(f"{operation.key} does not take {scheme}")
+    assert wrong == []
+    assert by_identity >= len(IDENTITY_CALLS)
 
 
 async def test_sends_every_v2_call_to_an_operation_of_the_spec(

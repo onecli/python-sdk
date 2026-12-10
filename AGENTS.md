@@ -26,12 +26,13 @@ src/onecli/
   types/_openapi.py    MADE from openapi/v2.json by scripts/gen_types.py: never edit it
   types/__init__.py    the public type names (mirrors node-sdk's v2/types.ts)
   gateway.py           the gateway's error bodies and parse_gateway_error
-  _wire.py _retry.py _lifetime.py _session_env.py _keys.py _errors.py _url.py _js.py   no I/O
+  _wire.py _retry.py _lifetime.py _session_env.py _keys.py _auth_key.py _errors.py _url.py _js.py   no I/O
 tests/
   _async/              written by hand; tests/_sync is MADE from it
   fixtures/session-env.json   node-sdk's file, byte for byte (scripts/sync-fixtures.sh)
   live/                skipped unless ONECLI_LIVE_URL and ONECLI_LIVE_KEY are set. The same
-                       cases as node-sdk's test/live/live.test.ts, in its order
+                       cases as node-sdk's test/live/live.test.ts, in its order. The identity
+                       part's block is test_live_identity.py (ONECLI_LIVE_AUTH_KEY)
 openapi/v2.json        the API description, the same copy node-sdk has
 scripts/               gen_sync.py, gen_types.py, sync-spec.sh, sync-fixtures.sh, check-package.sh
 ```

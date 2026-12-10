@@ -8,6 +8,7 @@ import pytest
 # of them empty, which the SDK reads as unset, as node-sdk's tests do.
 ENV_NAMES = (
     "ONECLI_API_KEY",
+    "ONECLI_AUTH_KEY",
     "ONECLI_URL",
     "ONECLI_AGENT_TOKEN",
     "ONECLI_API_HOST",

@@ -1,6 +1,8 @@
-"""The owner part's resources.
+"""The resources of the owner part and of the identity part.
 
-Vaults, services, agent sessions, access requests, approvals, keys, rules and activity.
+Vaults, services, agent sessions, access requests, approvals, keys, identities
+and their auth keys, rules and activity. The identity part has the reads of
+vaults and services, and agent sessions.
 """
 
 from __future__ import annotations
@@ -9,11 +11,13 @@ import builtins
 import functools
 from collections.abc import Iterable
 from datetime import datetime
-from typing import TYPE_CHECKING, Final, Literal, TypeVar, cast, overload
+from typing import TYPE_CHECKING, Final, Generic, Literal, TypeVar, cast, overload
 
 from onecli._async._agent_session import AsyncAgentSession
+from onecli._auth_key import CreatedAuthKey
 from onecli._errors import OneCLIApiError, OneCLIError
 from onecli._js import js_prefix, js_trim
+from onecli._keys import key_kind
 from onecli._lifetime import iso_datetime, lifetime_fields
 from onecli._session_env import DEFAULT_HOME, check_home
 from onecli._wire import NOT_GIVEN, HiddenBody, NotGiven, Secret, decode, seg, to_wire
@@ -27,9 +31,13 @@ from onecli.types import (
     ApprovalDecided,
     ApprovalDecision,
     ApprovalList,
+    AuthKey,
+    Identity,
+    IdentityKind,
     InjectionConfig,
     Key,
     LlmProvider,
+    NewAuthKey,
     OrgRule,
     OrgRuleAction,
     OrgRuleCondition,
@@ -62,14 +70,27 @@ __all__ = [
     "AsyncActivities",
     "AsyncAgentSessions",
     "AsyncApprovals",
+    "AsyncAuthKeys",
+    "AsyncIdentities",
     "AsyncKeys",
     "AsyncOrgRules",
+    "AsyncServiceReads",
     "AsyncServices",
+    "AsyncVaultReads",
     "AsyncVaults",
     "async_paginate",
 ]
 
 _T = TypeVar("_T")
+if TYPE_CHECKING:
+    # A default for the type in the brackets needs Python 3.13 at run time.
+    # A checker reads it from here at every version, so the bare name
+    # AsyncAgentSessions keeps its meaning. Nothing is imported when the code runs.
+    from typing_extensions import TypeVar as _DefaultedTypeVar
+
+    _VaultOptionalT = _DefaultedTypeVar("_VaultOptionalT", bound=bool, default=Literal[False])
+else:
+    _VaultOptionalT = TypeVar("_VaultOptionalT", bound=bool)
 
 # The longest text the server's vault search takes.
 _MAX_SEARCH: Final = 100
@@ -78,6 +99,19 @@ _NOT_FOUND: Final = 404
 _START_LOST: Final = (
     "The call may have run: a session may have started. Find it with "
     'agent_sessions.list(q=name, status="live") and end it with agent_sessions.end(id).'
+)
+# The owner part's rule for the vault of a start.
+_NEEDS_ONE_VAULT: Final = "agent_sessions.create needs a vault_id or a vault_name, and not both."
+# The identity part's rule for a vault that was given and names nothing.
+_EMPTY_VAULT: Final = (
+    "agent_sessions.create: a vault_id or a vault_name that is given must be text "
+    "that is not empty. Leave both out to start on the identity's own vault."
+)
+# For a new auth key whose answer never came: the key may exist with nobody holding it.
+_AUTH_KEY_LOST: Final = (
+    "The call may have run: an auth key may have been made. List the identity's "
+    "auth keys with auth_keys.list(identity_id) and revoke the one with your name "
+    "with auth_keys.revoke(identity_id, key_id)."
 )
 
 
@@ -91,6 +125,27 @@ def _moment(value: datetime | str | None, name: str) -> str | None:
     if isinstance(value, datetime):
         return iso_datetime(value, name)
     return value
+
+
+def _destroys(name: str, option: str, value: object) -> dict[str, str | None]:
+    """The query of an option that destroys something: sent only for ``True``.
+
+    A value that is not a bool is refused: a caller with no type checker who
+    passes the text "false" must not get what ``True`` does. ``name`` is the
+    query's, ``option`` the caller's word for it.
+    """
+    if not isinstance(value, bool):
+        msg = f"{option} must be True or False."
+        raise OneCLIError(msg)
+    return {name: "true" if value else None}
+
+
+def _holds_auth_key(answer: object) -> bool:
+    """Whether an answer of ``auth_keys.create`` holds the auth key it was made to show.
+
+    It never raises, so its frame is in no traceback.
+    """
+    return key_kind(getattr(answer, "key", "")) == "auth_key"
 
 
 def _services(services: object) -> object:
@@ -161,8 +216,8 @@ async def _vault_by_name(
     return matches[0]
 
 
-class AsyncVaults:
-    """Vaults: each holds services, and an agent session uses the ones it was given."""
+class AsyncVaultReads:
+    """What anyone who reaches a vault may read of it. An identity may call these."""
 
     def __init__(self, http: AsyncHttp) -> None:
         self._http = http
@@ -222,6 +277,46 @@ class AsyncVaults:
         """
         return await _vault_by_name(self._http, name, timeout=timeout, max_retries=max_retries)
 
+    async def sources(
+        self,
+        vault_id: str,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> Page[Source]:
+        """One page of the password managers paired with a vault.
+
+        Their ids are what ``agent_sessions.create`` takes as ``source_ids``.
+        ``sessions_can_list`` says whether a session can list the source in
+        ``source_ids``.
+        """
+        data = await self._http.json(
+            "GET",
+            f"/v2/vaults/{seg(vault_id)}/sources",
+            query={"limit": limit, "cursor": cursor},
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return decode(Page[Source], data)
+
+    def iterate_sources(
+        self, vault_id: str, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> AsyncIterator[Source]:
+        """Every password manager paired with a vault, page by page."""
+
+        async def load(cursor: str | None) -> Page[Source]:
+            return await self.sources(
+                vault_id, cursor=cursor, timeout=timeout, max_retries=max_retries
+            )
+
+        return async_paginate(load)
+
+
+class AsyncVaults(AsyncVaultReads):
+    """Vaults: each holds services, and an agent session uses the ones it was given."""
+
     async def create(
         self,
         *,
@@ -274,45 +369,9 @@ class AsyncVaults:
             "DELETE", f"/v2/vaults/{seg(vault_id)}", timeout=timeout, max_retries=max_retries
         )
 
-    async def sources(
-        self,
-        vault_id: str,
-        *,
-        limit: int | None = None,
-        cursor: str | None = None,
-        timeout: float | None = None,
-        max_retries: int | None = None,
-    ) -> Page[Source]:
-        """One page of the password managers paired with a vault.
 
-        Their ids are what ``agent_sessions.create`` takes as ``source_ids``.
-        ``sessions_can_list`` says whether a session can list the source in
-        ``source_ids``.
-        """
-        data = await self._http.json(
-            "GET",
-            f"/v2/vaults/{seg(vault_id)}/sources",
-            query={"limit": limit, "cursor": cursor},
-            timeout=timeout,
-            max_retries=max_retries,
-        )
-        return decode(Page[Source], data)
-
-    def iterate_sources(
-        self, vault_id: str, *, timeout: float | None = None, max_retries: int | None = None
-    ) -> AsyncIterator[Source]:
-        """Every password manager paired with a vault, page by page."""
-
-        async def load(cursor: str | None) -> Page[Source]:
-            return await self.sources(
-                vault_id, cursor=cursor, timeout=timeout, max_retries=max_retries
-            )
-
-        return async_paginate(load)
-
-
-class AsyncServices:
-    """Services: the API keys, LLM keys and apps in a vault. No answer ever holds a value."""
+class AsyncServiceReads:
+    """The list of a vault's services. An identity may call these."""
 
     def __init__(self, http: AsyncHttp) -> None:
         self._http = http
@@ -329,8 +388,9 @@ class AsyncServices:
     ) -> Page[Service]:
         """One page of a vault's services.
 
+        Never a value. Their ids are what ``agent_sessions.create`` takes.
         ``deleted=True`` lists deleted services (restorable for 30 days) instead of
-        live ones.
+        live ones. With ``deleted=True`` an identity gets 403.
         """
         data = await self._http.json(
             "GET",
@@ -363,6 +423,10 @@ class AsyncServices:
             )
 
         return async_paginate(load)
+
+
+class AsyncServices(AsyncServiceReads):
+    """Services: the API keys, LLM keys and apps in a vault. No answer ever holds a value."""
 
     @overload
     async def create(
@@ -519,7 +583,7 @@ class AsyncServices:
         await self._http.json(
             "DELETE",
             f"/v2/services/{seg(service_id)}",
-            query={"destroy": "true" if destroy else None},
+            query=_destroys("destroy", "destroy", destroy),
             timeout=timeout,
             max_retries=max_retries,
         )
@@ -614,11 +678,34 @@ class AsyncServices:
         return decode(ServicePermissions, data)
 
 
-class AsyncAgentSessions:
-    """Agent sessions: each is a token for chosen services of one vault, with an end date."""
+class AsyncAgentSessions(Generic[_VaultOptionalT]):
+    """Agent sessions: each is a token for chosen services of one vault, with an end date.
 
-    def __init__(self, http: AsyncHttp) -> None:
+    Both the owner part and the identity part have it. The type in the
+    brackets says whether ``create`` may name no vault: ``Literal[False]`` on
+    the owner part, which is what the bare name means, and ``Literal[True]``
+    on the identity part.
+    """
+
+    # The type in the brackets and the flag are one fact: a checker refuses
+    # the one without the other.
+    @overload
+    def __init__(
+        self: AsyncAgentSessions[Literal[False]],
+        http: AsyncHttp,
+        *,
+        vault_optional: Literal[False] = False,
+    ) -> None: ...
+
+    @overload
+    def __init__(
+        self: AsyncAgentSessions[Literal[True]], http: AsyncHttp, *, vault_optional: Literal[True]
+    ) -> None: ...
+
+    def __init__(self, http: AsyncHttp, *, vault_optional: bool = False) -> None:
         self._http = http
+        # The identity part: a vault's identity has one vault, so a start may name none.
+        self._vault_optional = vault_optional
 
     async def list(
         self,
@@ -627,21 +714,25 @@ class AsyncAgentSessions:
         q: str | None = None,
         service: str | None = None,
         status: Literal["live", "ended"] | None = None,
+        identity: str | None = None,
         limit: int | None = None,
         cursor: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
     ) -> Page[AgentSessionSummary]:
-        """One page of the sessions on the vaults you can use.
+        """One page of the sessions on the vaults you can use, newest first.
 
+        For an identity: only the sessions it started.
         ``vault``: only sessions on this vault. ``q``: only sessions whose
         name contains this, any case. ``service``: only sessions that were
         given this service, by its id (an id that names nothing you can see
         gives an empty list). ``status``: ``"live"`` for the ones that are not
         over (live or paused: read each row's ``status``, a paused one's
         token does not work now), or ``"ended"`` for the ones that are over
-        (ended or expired). The filters work together. A
-        row has ``service_count`` and no ``services``: ``get`` gives them.
+        (ended or expired). ``identity``: only the sessions this identity
+        started, by its id (one you cannot reach answers 404). The filters
+        work together. A row has ``service_count`` and no ``services``:
+        ``get`` gives them.
         """
         data = await self._http.json(
             "GET",
@@ -651,6 +742,7 @@ class AsyncAgentSessions:
                 "q": q,
                 "service": service,
                 "status": status,
+                "identity": identity,
                 "limit": limit,
                 "cursor": cursor,
             },
@@ -666,6 +758,7 @@ class AsyncAgentSessions:
         q: str | None = None,
         service: str | None = None,
         status: Literal["live", "ended"] | None = None,
+        identity: str | None = None,
         limit: int | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
@@ -678,6 +771,7 @@ class AsyncAgentSessions:
                 q=q,
                 service=service,
                 status=status,
+                identity=identity,
                 limit=limit,
                 cursor=cursor,
                 timeout=timeout,
@@ -735,6 +829,26 @@ class AsyncAgentSessions:
         max_retries: int | None = None,
     ) -> AsyncAgentSession: ...
 
+    @overload
+    async def create(
+        self: AsyncAgentSessions[Literal[True]],
+        *,
+        vault_id: None = None,
+        vault_name: None = None,
+        services: Literal["all"] | Sequence[str],
+        source_ids: Sequence[str] | None = None,
+        name: str | None = None,
+        kind: str | None = None,
+        provider: str | None = None,
+        runtime: str | None = None,
+        ttl_seconds: int | None = None,
+        expires_at: datetime | str | None = None,
+        no_expiry: bool = False,
+        home: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> AsyncAgentSession: ...
+
     async def create(
         self,
         *,
@@ -761,7 +875,9 @@ class AsyncAgentSessions:
         ``session.end()`` when the work is done (or hold the session with
         ``async with``). The token is in the answer once.
 
-        Give the vault by ``vault_id`` or by its exact ``vault_name``.
+        Give the vault by ``vault_id`` or by its exact ``vault_name``. On the
+        identity part a vault's identity may leave both out: it has one vault.
+        A computer names one of its person's vaults.
         ``services`` is required: ``"all"`` for every service the vault has
         now, or the ids of the ones the session may use. Nothing is ever given
         by default. ``source_ids`` adds password managers paired with the
@@ -773,7 +889,10 @@ class AsyncAgentSessions:
 
         The session ends by itself after one hour unless you give
         ``ttl_seconds`` (300 to 7776000) or ``expires_at``. It lives until it
-        is ended only with ``no_expiry=True``. ``home`` is the folder in the
+        is ended only with ``no_expiry=True``. With a managing key, a session
+        never ends after the key does: ``expires_at`` in the answer says when
+        it ends. With an identity's auth key the session is not tied to the
+        key: the key's end or revoke does not end it. ``home`` is the folder in the
         sandbox for the certificate files (default ``/tmp/onecli``).
 
         The answer shows the token once, so this call is never sent again
@@ -783,9 +902,20 @@ class AsyncAgentSessions:
         """
         by_id = isinstance(vault_id, str) and vault_id != ""
         by_name = isinstance(vault_name, str) and vault_name != ""
-        if by_id == by_name:
-            msg = "agent_sessions.create needs a vault_id or a vault_name, and not both."
+        if by_id and by_name:
+            msg = (
+                "agent_sessions.create takes a vault_id or a vault_name, not both."
+                if self._vault_optional
+                else _NEEDS_ONE_VAULT
+            )
             raise OneCLIError(msg)
+        if not (by_id or by_name):
+            if not self._vault_optional:
+                raise OneCLIError(_NEEDS_ONE_VAULT)
+            # Only both left out means the identity's own vault. An empty one is
+            # most often a variable that was never set.
+            if vault_id is not None or vault_name is not None:
+                raise OneCLIError(_EMPTY_VAULT)
         # Everything that can be refused here is refused before anything is made.
         sandbox_home = check_home(DEFAULT_HOME if home is None else home)
         lifetime = lifetime_fields(
@@ -997,7 +1127,9 @@ class AsyncAccessRequests:
         ``vault``: only requests on this vault. ``session``: only what this
         session asked for. ``status``: only requests in this state, and
         ``"pending"`` gives the ones that wait for an answer. Left out: every
-        state. A key needs the ``approve`` permission.
+        state. A key needs the ``approve`` permission: one with ``manage``
+        alone gets 403, and so does an identity's auth key. What an agent can
+        reach never sees or answers what waits on a person.
         """
         data = await self._http.json(
             "GET",
@@ -1139,11 +1271,267 @@ class AsyncKeys:
         return decode(Key, data)
 
     async def revoke(
-        self, key_id: str, *, timeout: float | None = None, max_retries: int | None = None
+        self,
+        key_id: str,
+        *,
+        revoke_auth_keys: bool = False,
+        timeout: float | None = None,
+        max_retries: int | None = None,
     ) -> None:
-        """Turn one of your keys off for good. It stops at once."""
+        """Turn one of your keys off for good.
+
+        It stops at once, and the agent sessions it started end. The auth keys
+        it made keep working, unless ``revoke_auth_keys=True``.
+        """
         await self._http.json(
-            "DELETE", f"/v2/keys/{seg(key_id)}", timeout=timeout, max_retries=max_retries
+            "DELETE",
+            f"/v2/keys/{seg(key_id)}",
+            query=_destroys("revokeAuthKeys", "revoke_auth_keys", revoke_auth_keys),
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+
+
+class AsyncIdentities:
+    """The identities of a vault, and a person's computers as a vault shows them.
+
+    An identity starts agent sessions with an auth key and can do nothing else.
+    """
+
+    def __init__(self, http: AsyncHttp) -> None:
+        self._http = http
+
+    async def list(
+        self,
+        vault_id: str,
+        *,
+        kind: IdentityKind | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> Page[Identity]:
+        """One page of a vault's identities, newest first. Never an auth key.
+
+        ``kind="computer"`` lists the computers of the people who can use the
+        vault instead. Left out, the server lists the vault's own identities.
+        """
+        data = await self._http.json(
+            "GET",
+            f"/v2/vaults/{seg(vault_id)}/identities",
+            query={"kind": kind, "limit": limit, "cursor": cursor},
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return decode(Page[Identity], data)
+
+    def iterate(
+        self,
+        vault_id: str,
+        *,
+        kind: IdentityKind | None = None,
+        limit: int | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> AsyncIterator[Identity]:
+        """Every identity of a vault, page by page. ``kind`` is ``list``'s."""
+
+        async def load(cursor: str | None) -> Page[Identity]:
+            return await self.list(
+                vault_id,
+                kind=kind,
+                limit=limit,
+                cursor=cursor,
+                timeout=timeout,
+                max_retries=max_retries,
+            )
+
+        return async_paginate(load)
+
+    async def create(
+        self,
+        vault_id: str,
+        *,
+        name: str,
+        description: str | None = None,
+        idempotency_key: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> Identity:
+        """Make an identity that belongs to a vault and reaches it.
+
+        It has no auth key yet: ``auth_keys.create`` makes one. A computer is
+        never made here: ``onecli login`` makes it. Safe to try again: the SDK
+        sends an Idempotency-Key (see ``vaults.create``).
+        """
+        data = await self._http.json(
+            "POST",
+            f"/v2/vaults/{seg(vault_id)}/identities",
+            body=_body(name=name, description=description),
+            keyed=True,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return decode(Identity, data)
+
+    async def get(
+        self, identity_id: str, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> Identity:
+        """One identity."""
+        data = await self._http.json(
+            "GET", f"/v2/identities/{seg(identity_id)}", timeout=timeout, max_retries=max_retries
+        )
+        return decode(Identity, data)
+
+    async def update(
+        self,
+        identity_id: str,
+        *,
+        name: str | None = None,
+        description: str | NotGiven | None = NOT_GIVEN,
+        paused: bool | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> Identity:
+        """Rename, describe, pause or turn on an identity. Only what you give is sent.
+
+        ``paused=True`` refuses its auth keys and pauses its agent sessions at
+        once. ``paused=False`` brings back the same keys and the sessions that
+        are not over. ``description`` takes None to clear it: leave it out
+        (its default, ``NOT_GIVEN``) to keep it as it is.
+        """
+        body = _body(name=name, paused=paused)
+        if not isinstance(description, NotGiven):
+            body["description"] = description
+        data = await self._http.json(
+            "PATCH",
+            f"/v2/identities/{seg(identity_id)}",
+            body=body,
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return decode(Identity, data)
+
+    async def delete(
+        self, identity_id: str, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> None:
+        """Delete an identity for good.
+
+        Its auth keys are revoked and the agent sessions it started end, at once.
+        """
+        await self._http.json(
+            "DELETE", f"/v2/identities/{seg(identity_id)}", timeout=timeout, max_retries=max_retries
+        )
+
+
+class AsyncAuthKeys:
+    """The auth keys of an identity.
+
+    An identity may hold several live ones, so one can replace another with no gap.
+    """
+
+    def __init__(self, http: AsyncHttp) -> None:
+        self._http = http
+
+    async def list(
+        self,
+        identity_id: str,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> Page[AuthKey]:
+        """One page of an identity's auth keys, newest first. Never the key itself.
+
+        The live keys and the ones that ran out. A revoked key is not listed.
+        """
+        data = await self._http.json(
+            "GET",
+            f"/v2/identities/{seg(identity_id)}/auth-keys",
+            query={"limit": limit, "cursor": cursor},
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return decode(Page[AuthKey], data)
+
+    def iterate(
+        self, identity_id: str, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> AsyncIterator[AuthKey]:
+        """Every auth key of an identity, page by page."""
+
+        async def load(cursor: str | None) -> Page[AuthKey]:
+            return await self.list(
+                identity_id, cursor=cursor, timeout=timeout, max_retries=max_retries
+            )
+
+        return async_paginate(load)
+
+    async def create(
+        self,
+        identity_id: str,
+        *,
+        name: str,
+        expires_in_days: int | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> CreatedAuthKey:
+        """Make an auth key for a vault's identity.
+
+        It ends after ``expires_in_days`` (1 to 365, 90 when left out): there
+        is no key that never ends. A computer's auth key is made only by
+        ``onecli login``: 409 here.
+
+        The answer shows the key once, so this call is never sent again after
+        it may have run: a second send could make a second key. It is tried
+        again only when the server was too busy to start it (429). It sends no
+        Idempotency-Key: the server refuses one here. Do not put a retry of
+        your own around it either. When it fails with no answer, a key may
+        have been made that nobody holds: list the identity's auth keys,
+        revoke the one with your name, and only then make another. The same
+        error comes when the server's answer cannot be read.
+
+        Two live auth keys of one identity cannot have the same name: 409, and
+        ``details[0].issue`` is ``name_taken``.
+        """
+        data = await self._http.json(
+            "POST",
+            f"/v2/identities/{seg(identity_id)}/auth-keys",
+            body=_body(name=name, expiresInDays=expires_in_days),
+            if_lost=_AUTH_KEY_LOST,
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        created = decode(NewAuthKey, data)
+        # The call ran, so a key exists. An answer without it is refused here,
+        # not later where ``key`` is read. The plain answer leaves this frame
+        # first: a traceback can show a frame's values.
+        del data
+        if not _holds_auth_key(created):
+            msg = f"OneCLI answered without the auth key. {_AUTH_KEY_LOST}"
+            raise OneCLIError(msg)
+        return CreatedAuthKey(created)
+
+    async def revoke(
+        self,
+        identity_id: str,
+        key_id: str,
+        *,
+        end_sessions: bool = False,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> None:
+        """Turn one auth key off for good. It stops at once.
+
+        The agent sessions it started keep running, unless ``end_sessions=True``.
+        """
+        await self._http.json(
+            "DELETE",
+            f"/v2/identities/{seg(identity_id)}/auth-keys/{seg(key_id)}",
+            query=_destroys("endSessions", "end_sessions", end_sessions),
+            timeout=timeout,
+            max_retries=max_retries,
         )
 
 

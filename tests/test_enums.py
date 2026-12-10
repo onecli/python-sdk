@@ -29,6 +29,7 @@ PINNED: dict[str, list[tuple[str, ...]]] = {
         ("CollectedAgentSessionRequest", "status"),
     ],
     "AgentSessionServiceKind": [("AgentSessionService", "kind")],
+    "IdentityKind": [("Identity", "kind"), ("AgentSessionStartingIdentity", "kind")],
     "AccessRequestKind": [("AccessRequest", "kind")],
     "AccessRequestStatus": [("AccessRequest", "status")],
     "ApprovalDecision": [("ApprovalDecision", "decision")],

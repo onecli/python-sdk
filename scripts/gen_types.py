@@ -119,6 +119,11 @@ RENAMES: dict[str, str] = {
     "AgentSessionCheckUnknown": "SessionCheckUnknown",
     "AgentSessionGateway": "SessionGateway",
     "AgentSessionOwnService": "OwnService",
+    # The SDK's own class CreatedAuthKey (a new auth key, with the key kept out
+    # of every print) has the spec's name, so the plain answer is NewAuthKey,
+    # as in node-sdk. IdentitySelf is node-sdk's name too.
+    "CreatedAuthKey": "NewAuthKey",
+    "OwnIdentity": "IdentitySelf",
 }
 
 # Fields that hold a secret the server shows once. They never show in repr()
@@ -127,6 +132,7 @@ RENAMES: dict[str, str] = {
 SECRETS: dict[str, tuple[str, ...]] = {
     "CollectedAgentSessionRequest": ("token",),
     "CreatedKey": ("key",),
+    "NewAuthKey": ("key",),
     "StartedAgentSession": ("token",),
     "StartedAgentSessionRequest": ("poll_token",),
 }

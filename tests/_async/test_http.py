@@ -122,6 +122,49 @@ class TestTryingACallAgain:
         assert len(calls) == 2
 
 
+class TestADeleteThatIsSentAgain:
+    """Its 404 is "done" when an earlier try of the same call may have run."""
+
+    @pytest.mark.parametrize("first", [lost, fail(502), fail(503), fail(504)])
+    async def test_a_404_after_a_try_that_may_have_run_counts_as_done(
+        self, first: httpx2.Response | Answer
+    ) -> None:
+        seen: list[ResponseInfo] = []
+        http, calls = make(first, fail(404), clock=FakeClock(), seen=seen)
+        assert await http.json("DELETE", "/v2/vaults/v1") is None
+        assert len(calls) == 2
+        # The hook is told about every try, with the real status.
+        assert [info.status for info in seen][1] == 404
+
+    async def test_a_404_stays_done_however_many_tries_came_before(self) -> None:
+        http, calls = make(lost, fail(429), fail(404), clock=FakeClock())
+        assert await http.json("DELETE", "/v2/vaults/v1") is None
+        assert len(calls) == 3
+
+    async def test_a_404_on_the_first_try_is_still_an_error(self) -> None:
+        http, calls = make(fail(404), clock=FakeClock())
+        with pytest.raises(OneCLIApiError) as caught:
+            await http.json("DELETE", "/v2/vaults/v1")
+        assert caught.value.status_code == 404
+        assert len(calls) == 1
+
+    async def test_a_404_after_a_429_is_an_error_the_limiter_answered_before_the_call_ran(
+        self,
+    ) -> None:
+        http, calls = make(fail(429), fail(404), clock=FakeClock())
+        with pytest.raises(OneCLIApiError) as caught:
+            await http.json("DELETE", "/v2/vaults/v1")
+        assert caught.value.status_code == 404
+        assert len(calls) == 2
+
+    async def test_the_rule_is_for_delete_only(self) -> None:
+        http, calls = make(lost, fail(404), clock=FakeClock())
+        with pytest.raises(OneCLIApiError) as caught:
+            await http.json("GET", "/v2/vaults/v1")
+        assert caught.value.status_code == 404
+        assert len(calls) == 2
+
+
 class TestTheIdempotencyKey:
     async def test_is_made_once_for_a_call_and_sent_again_on_every_try(self) -> None:
         http, calls = make(lost, fail(503), json_answer(201, {"id": "v1"}), clock=FakeClock())
@@ -445,6 +488,30 @@ class TestWhatIsRead:
         assert str(caught.value) == (
             f"[URL={URL}/v2/vaults] [StatusCode=200] OneCLI answered with a body that is not JSON."
         )
+
+    @pytest.mark.parametrize(
+        ("answer", "said"),
+        [
+            (
+                httpx2.Response(201, content=b"<html>"),
+                "OneCLI answered with a body that is not JSON.",
+            ),
+            (httpx2.Response(201, content=b""), "OneCLI answered with no body."),
+            (httpx2.Response(204), "OneCLI answered with no body."),
+        ],
+    )
+    async def test_an_answer_that_cannot_be_read_says_the_call_may_have_run(
+        self, answer: httpx2.Response, said: str
+    ) -> None:
+        # A call with ``if_lost`` shows something once: it ran, so the error says so.
+        http, calls = make(answer, clock=FakeClock())
+        with pytest.raises(OneCLIRequestError) as caught:
+            await http.json("POST", "/v2/agent-sessions", body={}, if_lost="It may have run.")
+        assert str(caught.value) == (
+            f"[URL={URL}/v2/agent-sessions] [StatusCode={answer.status_code}] "
+            f"{said} It may have run."
+        )
+        assert len(calls) == 1
 
     async def test_reads_text_as_text_decoder_does(self) -> None:
         body = b'\xef\xbb\xbf{"name": "caf\xc3\xa9 \xff"}'

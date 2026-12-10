@@ -1,4 +1,4 @@
-"""The transport both parts share: one call, tried again when that is safe."""
+"""The transport every part shares: one call, tried again when that is safe."""
 
 from __future__ import annotations
 
@@ -19,7 +19,16 @@ from onecli._async._io import (
     try_deadline,
 )
 from onecli._errors import OneCLIError
-from onecli._retry import NoAnswer, Outcome, StatusAnswer, check_max_retries, should_retry, wait_ms
+from onecli._retry import (
+    NoAnswer,
+    Outcome,
+    StatusAnswer,
+    check_max_retries,
+    deleted_by_earlier_try,
+    may_have_run,
+    should_retry,
+    wait_ms,
+)
 from onecli._wire import (
     CLIENT_HEADER,
     CLIENT_VALUE,
@@ -35,11 +44,12 @@ from onecli._wire import (
     check_timeout,
     json_body,
     normalize_base_url,
-    not_json,
     parse_json,
     retry_after_of,
     safe_origin,
+    unread,
     url_with_query,
+    with_if_lost,
 )
 
 if TYPE_CHECKING:
@@ -87,11 +97,6 @@ class _Failed:
     final: bool = False
 
 
-def _lost(message: str, if_lost: str | None) -> str:
-    # No answer says nothing about whether the server did the work.
-    return message if if_lost is None else f"{message} {if_lost}"
-
-
 def _no_cookies() -> CookieJar:
     # Like fetch, the client keeps no cookie from one call to the next.
     return CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
@@ -114,7 +119,7 @@ def _with_key(
 
 
 class AsyncHttp:
-    """The transport shared by both parts.
+    """The transport shared by every part.
 
     It holds the bearer in a private slot, so the key or token never shows in
     repr, vars or an error message.
@@ -213,9 +218,9 @@ class AsyncHttp:
         Tried again when that is safe. ``body`` None sends no body. ``keyed``:
         the route takes an Idempotency-Key, so the SDK sends one and the call
         can be tried again without doing its work twice. ``if_lost``: what to
-        add to the error when no answer came, for a call that is never sent
-        again and may have run. Returns the parsed answer, or None for an
-        empty one.
+        add to the error when no answer came or the answer cannot be read, for
+        a call that is never sent again and may have run. Returns the parsed
+        answer, or None for an empty one.
         """
         status, url, text = await self._send(
             method,
@@ -231,11 +236,15 @@ class AsyncHttp:
             max_retries=max_retries,
         )
         if status == _NO_CONTENT or text == "":
-            return None
-        try:
-            return parse_json(text)
-        except ValueError:
-            error = not_json(url, status)
+            if if_lost is None:
+                return None
+            said = "OneCLI answered with no body."
+        else:
+            try:
+                return parse_json(text)
+            except ValueError:
+                said = "OneCLI answered with a body that is not JSON."
+        error = unread(said, url=url, status=status, if_lost=if_lost)
         # The body is not kept in this frame: a traceback can show a frame's values.
         del text
         raise error
@@ -285,6 +294,9 @@ class AsyncHttp:
         One deadline is set at the start, ``timeout`` for each try the call may
         make, and the waits between tries come out of it: a call never takes
         longer than ``timeout x (max_retries + 1)``.
+
+        A DELETE that is sent again and answers 404 is done: see
+        ``deleted_by_earlier_try``.
         """
         try_ms = check_timeout(self.timeout if timeout is None else timeout) * 1000
         retries = check_max_retries(self.max_retries if max_retries is None else max_retries)
@@ -305,12 +317,13 @@ class AsyncHttp:
 
         deadline = self._clock.now() + try_ms * (retries + 1)
         attempt = 1
+        earlier_try_may_have_run = False
         while True:
             started = self._clock.now()
             limit = max(1.0, min(try_ms, deadline - started))
             result = await self._once(method, url, sent, content, limit, signed=not anonymous)
             if isinstance(result, _Failed) and result.final:
-                raise OneCLIError(_lost(result.message, if_lost))
+                raise OneCLIError(with_if_lost(result.message, if_lost))
             self._tell(method, path, result, attempt, started)
             if isinstance(result, _Answer):
                 outcome: Outcome = StatusAnswer(
@@ -320,6 +333,13 @@ class AsyncHttp:
             else:
                 outcome = NoAnswer()
                 retry_after = None
+            # What a DELETE promises is that the thing is gone. So this 404 is
+            # the call's success, and it answers as a 204 does.
+            if deleted_by_earlier_try(
+                method, outcome, earlier_try_may_have_run=earlier_try_may_have_run
+            ):
+                return _NO_CONTENT, url, ""
+            earlier_try_may_have_run = earlier_try_may_have_run or may_have_run(outcome)
             if attempt <= retries and should_retry(
                 method=method, keyed=is_keyed, attempt=attempt, outcome=outcome
             ):
@@ -329,7 +349,7 @@ class AsyncHttp:
                     attempt += 1
                     continue
             if isinstance(result, _Failed):
-                raise OneCLIError(_lost(result.message, if_lost))
+                raise OneCLIError(with_if_lost(result.message, if_lost))
             if not _OK_LOW <= result.status <= _OK_HIGH:
                 raise api_error(
                     status=result.status,

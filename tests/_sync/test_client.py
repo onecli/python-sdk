@@ -1,5 +1,5 @@
 # Made from tests/_async/test_client.py by scripts/gen_sync.py. Do not edit.
-"""Both parts of the client against a stub transport.
+"""The parts of the client against a stub transport.
 
 The port of node-sdk's test/client.test.ts. The kept /v1 call is not in this
 SDK, so its tests are not either.
@@ -12,7 +12,7 @@ import re
 import traceback
 from datetime import UTC, datetime
 from importlib.metadata import version
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import httpx2
 import pytest
@@ -24,6 +24,7 @@ from onecli import (
     OneCLIAgentSession,
     OneCLIApiError,
     OneCLIError,
+    OneCLIIdentity,
     OneCLIRequestError,
 )
 from onecli.types import (
@@ -36,9 +37,14 @@ from onecli.types import (
 from tests._sync.recording import fake_clock, record, stub_client
 from tests.stubs import RecordedCall, in_order, json_answer, v2_error
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
 # Made from parts, so no key-shaped text is in this file.
 KEY = "_".join(["oc", "key", "ownersecret0123456789"])
 TOKEN = "_".join(["oc", "agent", "sessionsecret0123456789"])
+AUTH_KEY = "_".join(["oc", "auth", "identitysecret0123456789"])
 URL = "https://api.test"
 
 VAULT = {
@@ -112,6 +118,10 @@ def session() -> OneCLIAgentSession:
     return OneCLI.agent_session(token=TOKEN, url=URL)
 
 
+def identity() -> OneCLIIdentity:
+    return OneCLI.identity(auth_key=AUTH_KEY, url=URL)
+
+
 def lines(calls: list[RecordedCall]) -> list[str]:
     return [call.line for call in calls]
 
@@ -141,14 +151,21 @@ class TestTheClientHeader:
     def test_sends_the_bearer_of_the_part_and_none_on_public_calls(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        answers = (json_answer(200, VAULT), json_answer(200, SELF), json_answer(200, HEALTH))
+        answers = (
+            json_answer(200, VAULT),
+            json_answer(200, SELF),
+            json_answer(200, HEALTH),
+            json_answer(200, VAULT),
+        )
         calls = record(monkeypatch, in_order(*answers))
         owner().vaults.get("v1")
         session().status()
         owner().health()
+        identity().vaults.get("v1")
         assert calls[0].headers["authorization"] == f"Bearer {KEY}"
         assert calls[1].headers["authorization"] == f"Bearer {TOKEN}"
         assert "authorization" not in calls[2].headers
+        assert calls[3].headers["authorization"] == f"Bearer {AUTH_KEY}"
 
 
 class TestTheWrongKeyFailsAtOnce:
@@ -166,6 +183,105 @@ class TestTheWrongKeyFailsAtOnce:
         calls = record(monkeypatch)
         with pytest.raises(OneCLIError, match=message):
             OneCLI(key=key)
+        assert calls == []
+
+    def test_the_owner_part_refuses_an_identitys_auth_key_and_names_the_identity_part(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = record(monkeypatch)
+        with pytest.raises(OneCLIError) as caught:
+            OneCLI(key=AUTH_KEY)
+        assert str(caught.value) == (
+            "This is an identity's auth key. Use OneCLI.identity() for the identity part. "
+            "OneCLI(key=...) needs a managing key (oc_key_...)."
+        )
+        monkeypatch.setenv("ONECLI_API_KEY", AUTH_KEY)
+        with pytest.raises(OneCLIError, match=r"OneCLI\.identity\(\)"):
+            OneCLI()
+        assert calls == []
+
+    @pytest.mark.parametrize(
+        "auth_key", [KEY, "some-other-word", "oc_" + "0123456789abcdef" * 4, "oc_poll_abc"]
+    )
+    def test_the_identity_part_refuses(
+        self, monkeypatch: pytest.MonkeyPatch, auth_key: str
+    ) -> None:
+        calls = record(monkeypatch)
+        with pytest.raises(OneCLIError) as caught:
+            OneCLI.identity(auth_key=auth_key)
+        assert str(caught.value) == (
+            "OneCLI.identity() needs an identity's auth key (oc_auth_...). "
+            "For a managing key use OneCLI(key=...)."
+        )
+        assert calls == []
+
+    def test_the_identity_part_refuses_an_agent_sessions_token_and_names_its_part(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = record(monkeypatch)
+        with pytest.raises(OneCLIError) as caught:
+            OneCLI.identity(auth_key=TOKEN)
+        assert str(caught.value) == (
+            "This is an agent session's token. Use OneCLI.agent_session() for the session's "
+            "own part. OneCLI.identity(auth_key=...) needs an identity's auth key (oc_auth_...)."
+        )
+        assert calls == []
+
+    @pytest.mark.parametrize("auth_key", [None, "", "   "])
+    def test_the_identity_part_needs_an_auth_key(
+        self, monkeypatch: pytest.MonkeyPatch, auth_key: str | None
+    ) -> None:
+        calls = record(monkeypatch)
+        with pytest.raises(OneCLIError) as caught:
+            OneCLI.identity(auth_key=auth_key)
+        assert str(caught.value) == (
+            "No auth key: pass one to OneCLI.identity(auth_key=...) or set ONECLI_AUTH_KEY."
+        )
+        assert calls == []
+
+    def test_the_identity_part_refuses_characters_a_key_never_has(self) -> None:
+        with pytest.raises(OneCLIError, match="The auth key has characters a key never has"):
+            OneCLI.identity(auth_key=f"{AUTH_KEY}-tail")
+
+    def test_the_sessions_part_refuses_an_identitys_auth_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = record(monkeypatch)
+        with pytest.raises(OneCLIError, match=r"an agent session's token \(oc_agent_\.\.\.\)"):
+            OneCLI.agent_session(token=AUTH_KEY)
+        assert calls == []
+
+    def test_the_identity_part_reads_its_auth_key_and_its_address_from_the_environment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ONECLI_AUTH_KEY", AUTH_KEY)
+        monkeypatch.setenv("ONECLI_API_HOST", "https://host.test")
+        calls = record(monkeypatch)
+        assert isinstance(OneCLI.identity(), OneCLIIdentity)
+        # ONECLI_API_HOST is what the CLI on the same machine reads.
+        OneCLI.identity().me()
+        # ONECLI_URL wins over it, and a url that is given over both.
+        monkeypatch.setenv("ONECLI_URL", URL)
+        OneCLI.identity().me()
+        OneCLI.identity(url="https://option.test").me()
+        assert [call.headers["host"] for call in calls] == ["host.test", "api.test", "option.test"]
+        assert lines(calls) == ["GET /v2/identity"] * 3
+        for call in calls:
+            assert call.headers["authorization"] == f"Bearer {AUTH_KEY}"
+
+    def test_each_part_reads_only_its_own_key_from_the_environment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The owner part never reads ONECLI_AUTH_KEY, and the identity part
+        # never reads ONECLI_API_KEY.
+        calls = record(monkeypatch)
+        monkeypatch.setenv("ONECLI_AUTH_KEY", AUTH_KEY)
+        with pytest.raises(OneCLIError, match=r"^No key"):
+            OneCLI(url=URL).vaults.list()
+        monkeypatch.setenv("ONECLI_AUTH_KEY", "")
+        monkeypatch.setenv("ONECLI_API_KEY", KEY)
+        with pytest.raises(OneCLIError, match=r"^No auth key"):
+            OneCLI.identity()
         assert calls == []
 
     @pytest.mark.parametrize("token", [KEY, "anything", "oc_poll_abc"])
@@ -249,6 +365,8 @@ class TestTheWrongKeyFailsAtOnce:
         with pytest.raises(OneCLIError, match=message):
             OneCLI.agent_session(token=TOKEN, url="")
         with pytest.raises(OneCLIError, match=message):
+            OneCLI.identity(auth_key=AUTH_KEY, url="")
+        with pytest.raises(OneCLIError, match=message):
             OneCLI.request_session(url="")
         assert calls == []
 
@@ -265,6 +383,8 @@ class TestTheWrongKeyFailsAtOnce:
             OneCLI(key=KEY, url=URL, timeout=timeout)
         with pytest.raises(OneCLIError, match="timeout"):
             OneCLI.agent_session(token=TOKEN, url=URL, timeout=timeout)
+        with pytest.raises(OneCLIError, match="timeout"):
+            OneCLI.identity(auth_key=AUTH_KEY, url=URL, timeout=timeout)
         assert calls == []
 
 
@@ -799,13 +919,14 @@ class TestErrors:
 
 
 class TestNoSecretLeaks:
-    SECRETS = (KEY, TOKEN, "oc_agent_fromserver", "s3cretpass")
+    SECRETS = (KEY, TOKEN, AUTH_KEY, "oc_agent_fromserver", "s3cretpass")
 
     def leaks(self, text: str) -> list[str]:
         return [secret for secret in self.SECRETS if secret in text]
 
     def test_from_a_clients_repr_str_or_vars(self) -> None:
-        for client in (owner(), session()):
+        assert repr(identity()) == "OneCLIIdentity(url='https://api.test')"
+        for client in (owner(), session(), identity()):
             assert self.leaks(repr(client)) == []
             assert self.leaks(str(client)) == []
             assert self.leaks(repr(vars(client))) == []
@@ -816,12 +937,18 @@ class TestNoSecretLeaks:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         message = (
-            f"bad {TOKEN} via http://x:oc_agent_fromserver@gw:10255 and https://u:s3cretpass@h"
+            f"bad {TOKEN} and {AUTH_KEY} via http://x:oc_agent_fromserver@gw:10255 "
+            "and https://u:s3cretpass@h"
         )
         body = v2_error("bad_request", message)
-        record(monkeypatch, in_order(json_answer(400, body), json_answer(500, {"error": message})))
+        answers = (
+            json_answer(400, body),
+            json_answer(500, {"error": message}),
+            json_answer(400, body),
+        )
+        record(monkeypatch, in_order(*answers))
         errors: list[OneCLIApiError] = []
-        for call in (session().status, owner().vaults.list):
+        for call in (session().status, owner().vaults.list, identity().me):
             with pytest.raises(OneCLIApiError) as caught:
                 call()
             errors.append(caught.value)
@@ -833,9 +960,26 @@ class TestNoSecretLeaks:
             assert self.leaks("".join(traceback.format_exception(error))) == []
             assert self.leaks(repr(pickle.loads(pickle.dumps(error)))) == []  # noqa: S301 - our own bytes
 
-    def test_from_the_wrong_key_error(self) -> None:
+    @pytest.mark.parametrize(
+        "make",
+        [
+            lambda: OneCLI(key=TOKEN),
+            lambda: OneCLI(key=AUTH_KEY),
+            lambda: OneCLI.identity(auth_key=KEY),
+            lambda: OneCLI.identity(auth_key=TOKEN),
+            lambda: OneCLI.identity(auth_key=f"{AUTH_KEY}-tail"),
+        ],
+        ids=[
+            "a token as the key",
+            "an auth key as the key",
+            "a key as the auth key",
+            "a token as the auth key",
+            "an auth key with a dash",
+        ],
+    )
+    def test_from_the_wrong_key_error(self, make: Callable[[], object]) -> None:
         with pytest.raises(OneCLIError) as caught:
-            OneCLI(key=TOKEN)
+            make()
         assert self.leaks(str(caught.value)) == []
         assert self.leaks("".join(traceback.format_exception(caught.value))) == []
 
@@ -846,6 +990,8 @@ class TestKeysOrgRulesActivityAndUsage:
         answers = (
             json_answer(200, {"data": [], "nextCursor": None}),
             json_answer(200, {"id": "k1"}),
+            json_answer(204),
+            json_answer(204),
             json_answer(204),
             json_answer(200, {"data": [rule], "nextCursor": None}),
             json_answer(201, rule),
@@ -860,6 +1006,8 @@ class TestKeysOrgRulesActivityAndUsage:
         oc.keys.list(limit=2)
         oc.keys.get("k1")
         oc.keys.revoke("k1")
+        oc.keys.revoke("k1", revoke_auth_keys=True)
+        oc.keys.revoke("k1", revoke_auth_keys=False)
         assert [wire(r) for r in oc.org_rules.list()] == [rule]
         oc.org_rules.create(
             name="Block",
@@ -876,6 +1024,9 @@ class TestKeysOrgRulesActivityAndUsage:
             "GET /v2/keys?limit=2",
             "GET /v2/keys/k1",
             "DELETE /v2/keys/k1",
+            # The auth keys the key made keep working unless the caller says otherwise.
+            "DELETE /v2/keys/k1?revokeAuthKeys=true",
+            "DELETE /v2/keys/k1",
             "GET /v2/org/rules",
             "POST /v2/org/rules",
             "GET /v2/org/rules/r1",
@@ -884,13 +1035,13 @@ class TestKeysOrgRulesActivityAndUsage:
             "GET /v2/activity?result=blocked&from=2026-01-01T00%3A00%3A00.000Z",
             "GET /v2/usage?days=14&vault=v1&session=s1",
         ]
-        assert calls[4].headers["idempotency-key"] == "i"
-        assert calls[4].body == {
+        assert calls[6].headers["idempotency-key"] == "i"
+        assert calls[6].body == {
             "name": "Block",
             "action": "block",
             "targets": [{"kind": "network", "hostPattern": "x.test"}],
         }
-        assert calls[6].body == {"enabled": False}
+        assert calls[8].body == {"enabled": False}
 
     def test_a_rules_parts_take_models_python_names_or_api_names(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1349,6 +1500,8 @@ class TestTheSessionsOwnPart:
             "access_requests",
             "approvals",
             "keys",
+            "identities",
+            "auth_keys",
             "org_rules",
             "activity",
             "v1",
@@ -1431,6 +1584,10 @@ class TestClosing:
         with me:
             pass
         me.close()
+        own = identity()
+        with own:
+            pass
+        own.close()
 
 
 def test_the_methods_take_their_options_by_name() -> None:

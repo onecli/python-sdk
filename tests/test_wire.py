@@ -17,12 +17,12 @@ from onecli._wire import (
     decode,
     json_body,
     normalize_base_url,
-    not_json,
     parse_json,
     retry_after_of,
     safe_origin,
     seg,
     to_wire,
+    unread,
     url_with_query,
 )
 from onecli.types import (
@@ -339,13 +339,16 @@ class TestReadingAFailedAnswer:
         assert (error.code, error.reason, error.details) == ("unknown", "OneCLI returned 503", [])
         assert str(error) == "[URL=https://api.test/v2/x] [StatusCode=503] OneCLI returned 503"
 
-    def test_the_error_for_a_body_that_is_not_json(self) -> None:
-        error = not_json("https://api.test/v2/x", 200)
+    @pytest.mark.parametrize(
+        ("if_lost", "ending"),
+        [(None, "No body."), ("It may have run.", "No body. It may have run.")],
+    )
+    def test_the_error_for_a_body_that_cannot_be_read(
+        self, if_lost: str | None, ending: str
+    ) -> None:
+        error = unread("No body.", url="https://api.test/v2/x", status=200, if_lost=if_lost)
         assert type(error) is OneCLIRequestError
-        assert str(error) == (
-            "[URL=https://api.test/v2/x] [StatusCode=200] "
-            "OneCLI answered with a body that is not JSON."
-        )
+        assert str(error) == f"[URL=https://api.test/v2/x] [StatusCode=200] {ending}"
 
     def test_parse_json_refuses_what_json_parse_refuses(self) -> None:
         assert parse_json('{"a":[1,2.5,"x",null,true]}') == {"a": [1, 2.5, "x", None, True]}

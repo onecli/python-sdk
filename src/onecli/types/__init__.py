@@ -22,6 +22,7 @@ from onecli.types._openapi import (
     AgentSessionSelfVault,
     AgentSessionService,
     AgentSessionStartedBy,
+    AgentSessionStartingIdentity,
     AgentSessionStartingKey,
     AgentSessionSummary,
     AgentSessionVault,
@@ -29,15 +30,23 @@ from onecli.types._openapi import (
     Approval,
     ApprovalDecided,
     AppTarget,
+    AuthKey,
     ConnectionTarget,
     Error,
     ErrorDetail,
     GroupRuleIdentity,
     HeaderInjection,
     Health,
+    Identity,
+    IdentityCreatedBy,
+    IdentityOwner,
+    IdentitySelf,
+    IdentitySelfAuthKey,
+    IdentitySelfOrganization,
     Key,
     LlmKeyCreate,
     NetworkTarget,
+    NewAuthKey,
     OrgRule,
     OrgRuleAppTarget,
     OrgRuleCondition,
@@ -83,6 +92,7 @@ __all__ = [
     "AgentSessionService",
     "AgentSessionServiceKind",
     "AgentSessionStartedBy",
+    "AgentSessionStartingIdentity",
     "AgentSessionStartingKey",
     "AgentSessionStatus",
     "AgentSessionSummary",
@@ -96,18 +106,27 @@ __all__ = [
     "ApprovalDecided",
     "ApprovalDecision",
     "ApprovalList",
+    "AuthKey",
     "ConnectionTarget",
     "Error",
     "ErrorDetail",
     "GroupRuleIdentity",
     "HeaderInjection",
     "Health",
+    "Identity",
+    "IdentityCreatedBy",
+    "IdentityKind",
+    "IdentityOwner",
+    "IdentitySelf",
+    "IdentitySelfAuthKey",
+    "IdentitySelfOrganization",
     "InjectionConfig",
     "Key",
     "LlmKeyCreate",
     "LlmProvider",
     "Model",
     "NetworkTarget",
+    "NewAuthKey",
     "OrgRule",
     "OrgRuleAction",
     "OrgRuleAppTarget",
@@ -199,12 +218,17 @@ ServiceState = Literal["ready", "reauth_required", "disconnected"]
 PermissionLevel = Literal["allow", "ask", "never"]
 AgentSessionStatus = Literal["live", "paused", "expired", "ended"]
 """``live``: its token works. ``paused``: not over, but its token does not work
-now, because the person who started it can no longer use the vault. It works
-again by itself when they can. ``expired``: its end date passed. ``ended``:
-someone ended it, or its key was revoked. Only a ``live`` session can make a call.
+now, because its starter can no longer use the vault: a person taken off it,
+or an identity that is paused. It works again by itself when the starter can.
+``expired``: its end date passed. ``ended``: someone ended it, its key was
+revoked, or its identity was deleted. Only a ``live`` session can make a call.
 """
 AgentSessionServiceKind = Literal["app", "api_key", "llm_key", "source"]
 """What a session lists: a service of its vault, or a source (a password manager)."""
+IdentityKind = Literal["vault", "computer"]
+"""``vault``: the identity belongs to one vault and reaches that vault.
+``computer``: a person's computer, made by ``onecli login``, which reaches the
+vaults its person can use."""
 AccessRequestKind = Literal["service", "time"]
 AccessRequestStatus = Literal["pending", "allowed", "denied", "expired"]
 ApprovalDecision = Literal["approve", "deny", "always_allow"]

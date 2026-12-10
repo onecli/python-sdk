@@ -1,15 +1,21 @@
 # Made from src/onecli/_async/_client.py by scripts/gen_sync.py. Do not edit.
-"""The two parts of the client: the owner part and an agent session's own part."""
+"""The three parts of the client: the owner part, the identity part and a session's own part."""
 
 from __future__ import annotations
 
 import os
 import re
-from typing import TYPE_CHECKING, ClassVar, Final, NoReturn, Self, cast, overload
+from typing import TYPE_CHECKING, ClassVar, Final, Literal, NoReturn, Self, cast, overload
 
 from onecli._errors import OneCLIApiError, OneCLIError
 from onecli._js import JS_SPACE_CLASS, js_length, js_trim
-from onecli._keys import assert_owner_key, assert_session_token, blank_is_empty, is_text
+from onecli._keys import (
+    assert_auth_key,
+    assert_owner_key,
+    assert_session_token,
+    blank_is_empty,
+    is_text,
+)
 from onecli._lifetime import MAX_TTL_SECONDS
 from onecli._retry import DEFAULT_MAX_RETRIES
 from onecli._session_env import DEFAULT_HOME, check_home
@@ -26,9 +32,13 @@ from onecli._sync._resources import (
     Activities,
     AgentSessions,
     Approvals,
+    AuthKeys,
+    Identities,
     Keys,
     OrgRules,
+    ServiceReads,
     Services,
+    VaultReads,
     Vaults,
     paginate,
 )
@@ -46,6 +56,7 @@ from onecli.types import (
     AccessRequest,
     AgentSessionSelf,
     Health,
+    IdentitySelf,
     OwnService,
     Page,
     SessionCheck,
@@ -58,7 +69,7 @@ if TYPE_CHECKING:
 
     import httpx2
 
-__all__ = ["OneCLI", "OneCLIAgentSession"]
+__all__ = ["OneCLI", "OneCLIAgentSession", "OneCLIIdentity"]
 
 _METHOD_RE: Final = re.compile(r"[A-Za-z]{1,16}")
 # JavaScript's /^https?:\/\/[^\s/?#]+/i: ASCII letters in either case, its own spaces.
@@ -86,7 +97,51 @@ def _setting(*values: str | None, default: str) -> str:
     return next((v for v in values if v is not None), default)
 
 
-class OneCLIAgentSession:
+def _held(given: str | None, variable: str) -> tuple[Secret, str | None]:
+    """A key or token a part was given, or the one in ``variable``, in a Secret.
+
+    With it, the name of the type of a value that is not a str (bytes, say):
+    such a value is never read, and the part refuses it. It never raises, so
+    its frame, which holds the plain value, is in no traceback.
+    """
+    if given is not None and not is_text(given):
+        return Secret(""), type(given).__name__
+    return Secret(blank_is_empty(_setting(given, _env(variable), default=""))), None
+
+
+class _AsyncPart:
+    """What every part shares: its transport, how it closes and how it prints."""
+
+    _http: Http
+    _holds: ClassVar[str] = "key"
+    """What the part was made with, for the words of a refused pickle."""
+
+    def close(self) -> None:
+        """Close the connection pool, unless you gave it."""
+        self._http.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def __repr__(self) -> str:
+        # Read with a default: a traceback can print a client whose making was refused.
+        http: Http | None = getattr(self, "_http", None)
+        return f"{type(self).__name__}(url={None if http is None else http.base_url!r})"
+
+    def __reduce__(self) -> NoReturn:
+        msg = f"A OneCLI client cannot be pickled: it holds a {self._holds}."
+        raise TypeError(msg)
+
+
+class OneCLIAgentSession(_AsyncPart):
     """An agent session's own part: what an agent can do with its session's token.
 
     It sees the services the session was given, never a value. It can ask a
@@ -94,6 +149,8 @@ class OneCLIAgentSession:
     can never start, change or extend a session. Close it with ``close()``
     or ``with`` when done: closing does not end the session.
     """
+
+    _holds: ClassVar[str] = "token"
 
     def __init__(
         self,
@@ -114,15 +171,10 @@ class OneCLIAgentSession:
         # The token goes into a Secret at once and its plain name is dropped: a
         # traceback can show a frame's values. One that is not a str (bytes,
         # say) is refused here, after its name is dropped, and never read.
-        given = None if token is None or is_text(token) else type(token).__name__
-        secret = Secret(
-            blank_is_empty(_setting(token, _env("ONECLI_AGENT_TOKEN"), default=""))
-            if given is None
-            else ""
-        )
+        secret, wrong = _held(token, "ONECLI_AGENT_TOKEN")
         del token
-        if given is not None:
-            msg = f"token must be a str, not {given}."
+        if wrong is not None:
+            msg = f"token must be a str, not {wrong}."
             raise OneCLIError(msg)
         assert_session_token(secret)
         base = _setting(url, _env("ONECLI_URL"), _env("ONECLI_API_HOST"), default=DEFAULT_URL)
@@ -404,37 +456,79 @@ class OneCLIAgentSession:
             end_own_session(self._http, timeout=timeout, max_retries=max_retries)
             self._ended = True
 
-    def close(self) -> None:
-        """Close the connection pool, unless you gave it. The session is not ended."""
-        self._http.close()
 
-    def __enter__(self) -> Self:
-        return self
+class OneCLIIdentity(_AsyncPart):
+    """The identity part: what code can do with an identity's auth key.
 
-    def __exit__(
+    It starts agent sessions on the vaults its identity reaches, and reads,
+    changes and ends the ones it started. It reads those vaults, their
+    services and their sources, never a value. It can manage nothing: no
+    vault, no service, no key, and nothing that waits on a person.
+
+    Keep the auth key beside your own code. It never goes into a sandbox: the
+    sandbox gets the session's ``env``, which holds the session's token only.
+    Close it with ``close()`` or ``with`` when done.
+    """
+
+    vaults: VaultReads
+    services: ServiceReads
+    agent_sessions: AgentSessions[Literal[True]]
+
+    def __init__(
         self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
+        *,
+        auth_key: str | None = None,
+        url: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+        on_response: ResponseHook | None = None,
+        http_client: httpx2.Client | None = None,
     ) -> None:
-        self.close()
+        """The identity part.
 
-    def __repr__(self) -> str:
-        # Read with a default: a traceback can print a client whose making was refused.
-        http: Http | None = getattr(self, "_http", None)
-        return f"{type(self).__name__}(url={None if http is None else http.base_url!r})"
+        ``auth_key`` is the identity's auth key (``oc_auth_...``) and falls
+        back to ``ONECLI_AUTH_KEY``. ``url`` falls back to ``ONECLI_URL``,
+        ``ONECLI_API_HOST``, then ``https://api.onecli.sh``. The other
+        settings are the owner part's (see :class:`OneCLI`).
+        """
+        # As the other parts do: into a Secret at once, and the plain name is dropped.
+        secret, wrong = _held(auth_key, "ONECLI_AUTH_KEY")
+        del auth_key
+        if wrong is not None:
+            msg = f"auth_key must be a str, not {wrong}."
+            raise OneCLIError(msg)
+        assert_auth_key(secret)
+        base = _setting(url, _env("ONECLI_URL"), _env("ONECLI_API_HOST"), default=DEFAULT_URL)
+        self._http = Http(
+            base,
+            secret,
+            timeout=DEFAULT_TIMEOUT if timeout is None else timeout,
+            max_retries=DEFAULT_MAX_RETRIES if max_retries is None else max_retries,
+            on_response=on_response,
+            http_client=http_client,
+        )
+        self.vaults = VaultReads(self._http)
+        self.services = ServiceReads(self._http)
+        self.agent_sessions = AgentSessions(self._http, vault_optional=True)
 
-    def __reduce__(self) -> NoReturn:
-        msg = "A OneCLI client cannot be pickled: it holds a token."
-        raise TypeError(msg)
+    def me(self, *, timeout: float | None = None, max_retries: int | None = None) -> IdentitySelf:
+        """This identity, its organization and the auth key that called.
+
+        With the key's end date, never the key itself. The vaults it reaches
+        are listed by ``vaults.list()``.
+        """
+        data = self._http.json("GET", "/v2/identity", timeout=timeout, max_retries=max_retries)
+        return decode(IdentitySelf, data)
 
 
-class OneCLI:
+class OneCLI(_AsyncPart):
     """The owner part: made with a managing key.
 
-    It manages vaults, their services, agent sessions, access requests and
-    approvals on ``/v2``. ``OneCLI.agent_session()`` makes a session's
-    own part. Close it with ``close()`` or ``with`` when done.
+    It manages vaults, their services, identities and their auth keys, agent
+    sessions, access requests and approvals on ``/v2``.
+    ``OneCLI.identity()`` makes the identity part, and
+    ``OneCLI.agent_session()`` a session's own part. Close it with
+    ``close()`` or ``with`` when done.
     """
 
     vaults: Vaults
@@ -443,6 +537,8 @@ class OneCLI:
     access_requests: AccessRequests
     approvals: Approvals
     keys: Keys
+    identities: Identities
+    auth_keys: AuthKeys
     org_rules: OrgRules
     activity: Activities
 
@@ -460,14 +556,16 @@ class OneCLI:
 
         Args:
             key: A managing key (``oc_key_...``) or an older API key
-                (``oc_...``). Falls back to ``ONECLI_API_KEY``. An agent session's token is refused.
+                (``oc_...``). Falls back to ``ONECLI_API_KEY``. An agent session's
+                token and an identity's auth key are refused.
             url: The API's base URL. Falls back to ``ONECLI_URL``, then
                 ``https://api.onecli.sh``.
             timeout: Seconds one try of a call may take. Default 10.
             max_retries: How often a call that failed is tried again, when
                 trying again is safe. Default 2; 0 turns it off. A call that
-                could do its work twice, such as ``agent_sessions.create``, is
-                tried again only when the server was too busy to start it (429).
+                could do its work twice, such as ``agent_sessions.create`` or
+                ``auth_keys.create``, is tried again only when the server was
+                too busy to start it (429).
             on_response: Called after every try with a :class:`ResponseInfo`:
                 the method, the path, the status (None when no answer came),
                 the request id, the try's number and how long it took. Never a
@@ -479,15 +577,10 @@ class OneCLI:
         # The key goes into a Secret at once and its plain name is dropped: a
         # traceback can show a frame's values. One that is not a str (bytes,
         # say) is refused here, after its name is dropped, and never read.
-        given = None if key is None or is_text(key) else type(key).__name__
-        secret = Secret(
-            blank_is_empty(_setting(key, _env("ONECLI_API_KEY"), default=""))
-            if given is None
-            else ""
-        )
+        secret, wrong = _held(key, "ONECLI_API_KEY")
         del key
-        if given is not None:
-            msg = f"key must be a str, not {given}."
+        if wrong is not None:
+            msg = f"key must be a str, not {wrong}."
             raise OneCLIError(msg)
         assert_owner_key(secret)
         base = _setting(url, _env("ONECLI_URL"), default=DEFAULT_URL)
@@ -505,8 +598,17 @@ class OneCLI:
         self.access_requests = AccessRequests(self._http)
         self.approvals = Approvals(self._http)
         self.keys = Keys(self._http)
+        self.identities = Identities(self._http)
+        self.auth_keys = AuthKeys(self._http)
         self.org_rules = OrgRules(self._http)
         self.activity = Activities(self._http)
+
+    identity: ClassVar[type[OneCLIIdentity]] = OneCLIIdentity
+    """The identity part, with the identity's auth key or ONECLI_AUTH_KEY.
+
+    The class itself, so no frame of the SDK holds the auth key under a plain
+    name while it is checked.
+    """
 
     agent_session: ClassVar[type[OneCLIAgentSession]] = OneCLIAgentSession
     """An agent session's own part, with the session's token or ONECLI_AGENT_TOKEN.
@@ -575,27 +677,3 @@ class OneCLI:
             "GET", "/v2/health", anonymous=True, timeout=timeout, max_retries=max_retries
         )
         return decode(Health, data)
-
-    def close(self) -> None:
-        """Close the connection pool, unless you gave it."""
-        self._http.close()
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        self.close()
-
-    def __repr__(self) -> str:
-        # Read with a default: a traceback can print a client whose making was refused.
-        http: Http | None = getattr(self, "_http", None)
-        return f"{type(self).__name__}(url={None if http is None else http.base_url!r})"
-
-    def __reduce__(self) -> NoReturn:
-        msg = "A OneCLI client cannot be pickled: it holds a key."
-        raise TypeError(msg)
