@@ -49,6 +49,7 @@ from onecli._wire import (
     safe_origin,
     unread,
     url_with_query,
+    with_if_lost,
 )
 
 if TYPE_CHECKING:
@@ -94,11 +95,6 @@ class _Failed:
 
     message: str
     final: bool = False
-
-
-def _lost(message: str, if_lost: str | None) -> str:
-    # No answer says nothing about whether the server did the work.
-    return message if if_lost is None else f"{message} {if_lost}"
 
 
 def _no_cookies() -> CookieJar:
@@ -327,7 +323,7 @@ class AsyncHttp:
             limit = max(1.0, min(try_ms, deadline - started))
             result = await self._once(method, url, sent, content, limit, signed=not anonymous)
             if isinstance(result, _Failed) and result.final:
-                raise OneCLIError(_lost(result.message, if_lost))
+                raise OneCLIError(with_if_lost(result.message, if_lost))
             self._tell(method, path, result, attempt, started)
             if isinstance(result, _Answer):
                 outcome: Outcome = StatusAnswer(
@@ -353,7 +349,7 @@ class AsyncHttp:
                     attempt += 1
                     continue
             if isinstance(result, _Failed):
-                raise OneCLIError(_lost(result.message, if_lost))
+                raise OneCLIError(with_if_lost(result.message, if_lost))
             if not _OK_LOW <= result.status <= _OK_HIGH:
                 raise api_error(
                     status=result.status,

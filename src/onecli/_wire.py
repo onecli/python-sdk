@@ -50,7 +50,9 @@ __all__ = [
     "safe_origin",
     "seg",
     "to_wire",
+    "unread",
     "url_with_query",
+    "with_if_lost",
 ]
 
 CLIENT_HEADER: Final = "OneCLI-Client"
@@ -400,8 +402,12 @@ def unread(message: str, *, url: str, status: int, if_lost: str | None) -> OneCL
     A call that carries ``if_lost`` shows something once. It ran, so the error
     says how to find what it made.
     """
-    text = message if if_lost is None else f"{message} {if_lost}"
-    return OneCLIRequestError(text, url=url, status_code=status)
+    return OneCLIRequestError(with_if_lost(message, if_lost), url=url, status_code=status)
+
+
+def with_if_lost(message: str, if_lost: str | None) -> str:
+    """An error's words, with ``if_lost`` after them for a call that may have run."""
+    return message if if_lost is None else f"{message} {if_lost}"
 
 
 # Reading answers ------------------------------------------------------------
