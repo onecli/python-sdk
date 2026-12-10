@@ -59,9 +59,9 @@ class TestOneAlphabetForAToken:
     def test_refuses_an_auth_key_with_another_character(self, extra: str) -> None:
         # What the check lets through is hidden whole.
         bad = f"{AUTH_KEY}{extra}tail"
-        with pytest.raises(OneCLIError, match="The auth key has characters a key never has"):
+        with pytest.raises(OneCLIError, match="The key has characters a key never has"):
             assert_auth_key(Secret(bad))
-        with pytest.raises(OneCLIError, match="The auth key has characters a key never has"):
+        with pytest.raises(OneCLIError, match="The key has characters a key never has"):
             OneCLI.identity(auth_key=bad, url="https://api.test")
         assert redact(bad) == f"[redacted]{extra}tail"
 

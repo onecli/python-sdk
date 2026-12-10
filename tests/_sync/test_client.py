@@ -185,14 +185,14 @@ class TestTheWrongKeyFailsAtOnce:
             OneCLI(key=key)
         assert calls == []
 
-    def test_the_owner_part_refuses_an_identitys_auth_key_and_names_the_identity_part(
+    def test_the_owner_part_refuses_a_machines_auth_key_and_names_the_identity_part(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         calls = record(monkeypatch)
         with pytest.raises(OneCLIError) as caught:
             OneCLI(key=AUTH_KEY)
         assert str(caught.value) == (
-            "This is an identity's auth key. Use OneCLI.identity() for the identity part. "
+            "This is a machine's auth key. Use OneCLI.identity() for the identity part. "
             "OneCLI(key=...) needs a managing key (oc_key_...)."
         )
         monkeypatch.setenv("ONECLI_API_KEY", AUTH_KEY)
@@ -210,8 +210,8 @@ class TestTheWrongKeyFailsAtOnce:
         with pytest.raises(OneCLIError) as caught:
             OneCLI.identity(auth_key=auth_key)
         assert str(caught.value) == (
-            "OneCLI.identity() needs an identity's auth key (oc_auth_...). "
-            "For a managing key use OneCLI(key=...)."
+            "OneCLI.identity() needs a machine's auth key (oc_auth_...) "
+            "or a device key (oc_device_...). For a managing key use OneCLI(key=...)."
         )
         assert calls == []
 
@@ -223,7 +223,8 @@ class TestTheWrongKeyFailsAtOnce:
             OneCLI.identity(auth_key=TOKEN)
         assert str(caught.value) == (
             "This is an agent session's token. Use OneCLI.agent_session() for the session's "
-            "own part. OneCLI.identity(auth_key=...) needs an identity's auth key (oc_auth_...)."
+            "own part. OneCLI.identity(auth_key=...) needs a machine's auth key (oc_auth_...) "
+            "or a device key (oc_device_...)."
         )
         assert calls == []
 
@@ -240,10 +241,10 @@ class TestTheWrongKeyFailsAtOnce:
         assert calls == []
 
     def test_the_identity_part_refuses_characters_a_key_never_has(self) -> None:
-        with pytest.raises(OneCLIError, match="The auth key has characters a key never has"):
+        with pytest.raises(OneCLIError, match="The key has characters a key never has"):
             OneCLI.identity(auth_key=f"{AUTH_KEY}-tail")
 
-    def test_the_sessions_part_refuses_an_identitys_auth_key(
+    def test_the_sessions_part_refuses_a_machines_auth_key(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         calls = record(monkeypatch)
@@ -1500,7 +1501,7 @@ class TestTheSessionsOwnPart:
             "access_requests",
             "approvals",
             "keys",
-            "identities",
+            "machines",
             "auth_keys",
             "org_rules",
             "activity",

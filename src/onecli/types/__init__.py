@@ -37,14 +37,14 @@ from onecli.types._openapi import (
     GroupRuleIdentity,
     HeaderInjection,
     Health,
-    Identity,
-    IdentityCreatedBy,
-    IdentityOwner,
     IdentitySelf,
-    IdentitySelfAuthKey,
+    IdentitySelfIdentity,
+    IdentitySelfKey,
     IdentitySelfOrganization,
     Key,
     LlmKeyCreate,
+    Machine,
+    MachineCreatedBy,
     NetworkTarget,
     NewAuthKey,
     OrgRule,
@@ -113,17 +113,17 @@ __all__ = [
     "GroupRuleIdentity",
     "HeaderInjection",
     "Health",
-    "Identity",
-    "IdentityCreatedBy",
     "IdentityKind",
-    "IdentityOwner",
     "IdentitySelf",
-    "IdentitySelfAuthKey",
+    "IdentitySelfIdentity",
+    "IdentitySelfKey",
     "IdentitySelfOrganization",
     "InjectionConfig",
     "Key",
     "LlmKeyCreate",
     "LlmProvider",
+    "Machine",
+    "MachineCreatedBy",
     "Model",
     "NetworkTarget",
     "NewAuthKey",
@@ -219,16 +219,17 @@ PermissionLevel = Literal["allow", "ask", "never"]
 AgentSessionStatus = Literal["live", "paused", "expired", "ended"]
 """``live``: its token works. ``paused``: not over, but its token does not work
 now, because its starter can no longer use the vault: a person taken off it,
-or an identity that is paused. It works again by itself when the starter can.
+or a machine that is paused. It works again by itself when the starter can.
 ``expired``: its end date passed. ``ended``: someone ended it, its key was
-revoked, or its identity was deleted. Only a ``live`` session can make a call.
+revoked, its machine was deleted, or its device was signed out. Only a
+``live`` session can make a call.
 """
 AgentSessionServiceKind = Literal["app", "api_key", "llm_key", "source"]
 """What a session lists: a service of its vault, or a source (a password manager)."""
-IdentityKind = Literal["vault", "computer"]
-"""``vault``: the identity belongs to one vault and reaches that vault.
-``computer``: a person's computer, made by ``onecli login``, which reaches the
-vaults its person can use."""
+IdentityKind = Literal["machine", "device"]
+"""``machine``: a machine identity, which belongs to one vault and reaches that
+vault. ``device``: a person's device, made by ``onecli login``, which reaches
+the vaults its person can use."""
 AccessRequestKind = Literal["service", "time"]
 AccessRequestStatus = Literal["pending", "allowed", "denied", "expired"]
 ApprovalDecision = Literal["approve", "deny", "always_allow"]

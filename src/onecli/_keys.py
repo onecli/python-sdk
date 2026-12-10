@@ -71,7 +71,10 @@ def _kind_of(secret: Secret) -> KeyKind:
 
 
 def assert_owner_key(key: Secret) -> None:
-    """The owner part takes a managing key (or an older API key). Fails before any call."""
+    """The owner part takes a managing key, a device key or an older API key.
+
+    Fails before any call.
+    """
     kind = _kind_of(key)
     if kind == "session":
         msg = (
@@ -81,7 +84,7 @@ def assert_owner_key(key: Secret) -> None:
         raise OneCLIError(msg)
     if kind == "auth_key":
         msg = (
-            "This is an identity's auth key. Use OneCLI.identity() for the identity "
+            "This is a machine's auth key. Use OneCLI.identity() for the identity "
             "part. OneCLI(key=...) needs a managing key (oc_key_...)."
         )
         raise OneCLIError(msg)
@@ -111,7 +114,7 @@ def assert_session_token(token: Secret) -> None:
 
 
 def assert_auth_key(auth_key: Secret) -> None:
-    """The identity part takes an identity's auth key only. Fails before any call."""
+    """The identity part takes a machine's auth key or a device key. Fails before any call."""
     if not auth_key:
         msg = "No auth key: pass one to OneCLI.identity(auth_key=...) or set ONECLI_AUTH_KEY."
         raise OneCLIError(msg)
@@ -119,17 +122,18 @@ def assert_auth_key(auth_key: Secret) -> None:
     if kind == "session":
         msg = (
             "This is an agent session's token. Use OneCLI.agent_session() for the "
-            "session's own part. OneCLI.identity(auth_key=...) needs an identity's "
-            "auth key (oc_auth_...)."
+            "session's own part. OneCLI.identity(auth_key=...) needs a machine's "
+            "auth key (oc_auth_...) or a device key (oc_device_...)."
         )
         raise OneCLIError(msg)
-    if kind != "auth_key":
+    if kind not in {"auth_key", "device"}:
         msg = (
-            "OneCLI.identity() needs an identity's auth key (oc_auth_...). "
+            "OneCLI.identity() needs a machine's auth key (oc_auth_...) "
+            "or a device key (oc_device_...). "
             "For a managing key use OneCLI(key=...)."
         )
         raise OneCLIError(msg)
     # As for a session's token: the pattern reads the value straight from the Secret.
     if not _TOKEN_RE.fullmatch(auth_key.reveal()):
-        msg = "The auth key has characters a key never has."
+        msg = "The key has characters a key never has."
         raise OneCLIError(msg)

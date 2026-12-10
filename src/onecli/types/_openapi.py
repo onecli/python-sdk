@@ -238,11 +238,11 @@ class AgentSessionStartedBy(Model):
     """
     person: str | None
     """
-    The member's name, else their email: who started it, or who approved its request. For a computer: its person. null: a vault's identity started it, or that account is gone and the session works no more.
+    The member's name, else their email: who started it, or who approved its request. For a device: its person. null: a machine identity started it, or that account is gone and the session works no more.
     """
     via: Annotated[Literal["dashboard", "key", "request", "identity"], OpenEnum]
     """
-    dashboard: a person in the dashboard. key: an API key. request: a person approved the agent's own request. identity: an identity's auth key (onecli run on a signed-in computer, or a vault's identity).
+    dashboard: a person in the dashboard. key: an API key. request: a person approved the agent's own request. identity: a machine identity's auth key, or a device key (onecli run on a signed-in device).
     """
     your_key: Annotated[AgentSessionStartingKey | None, Field(alias="yourKey")]
 
@@ -254,14 +254,17 @@ class AgentSessionStartingIdentity(Model):
 
     deleted: bool
     """
-    true: the identity was deleted, and this session ended.
+    true: the identity was deleted (a machine) or signed out (a device), and this session ended.
     """
     id: str
-    kind: Annotated[Literal["vault", "computer"], OpenEnum]
+    kind: Annotated[Literal["machine", "device"], OpenEnum]
+    """
+    machine: a machine identity of the vault. device: a person's device, signed in by onecli login.
+    """
     name: str
     paused: bool
     """
-    true: a person paused the identity, so this session is paused until it is turned on.
+    true: the identity is paused, so this session is paused until it is turned on.
     """
 
 
@@ -270,18 +273,10 @@ class AgentSessionStartingKey(Model):
     For key, when that key is your own. null otherwise, so another person's key id is never told.
     """
 
-    agent_kind: Annotated[str | None, Field(alias="agentKind")]
-    """
-    For a key `onecli login` made: which agent signed in (claude, codex, ...), as the CLI said. A label only. null: unknown.
-    """
     id: str
     live: bool
     """
     true: the key still works, not revoked and not expired. Revoking it (DELETE /v2/keys/{id}) ends the sessions it started.
-    """
-    login: bool
-    """
-    true: the key was made by `onecli login`.
     """
 
 
@@ -742,11 +737,6 @@ class CreateAuthKey(Model):
     name: str
 
 
-class CreateIdentity(Model):
-    description: str | None = None
-    name: str
-
-
 class CreateKey(Model):
     expires_in_days: Annotated[int | None, Field(alias="expiresInDays")] = None
     """
@@ -759,12 +749,64 @@ class CreateKey(Model):
     """
 
 
+class CreateMachine(Model):
+    description: str | None = None
+    name: str
+
+
 class CreatedOrganization(Model):
     organization: Organization
     vault_id: Annotated[str, Field(alias="vaultId")]
     """
     The new organization's first vault.
     """
+
+
+class Device(Model):
+    agent_kind: Annotated[str | None, Field(alias="agentKind")]
+    """
+    Which agent ran onecli login (claude, codex, ...), as the CLI said. A label only. null when signed out, or unknown.
+    """
+    created_at: Annotated[str, Field(alias="createdAt")]
+    """
+    ISO 8601.
+    """
+    current: bool
+    """
+    true: this call is made with this device's key.
+    """
+    expires_at: Annotated[str | None, Field(alias="expiresAt")]
+    """
+    ISO 8601. When its key ends. null when signed out.
+    """
+    id: str
+    last_used_at: Annotated[str | None, Field(alias="lastUsedAt")]
+    """
+    ISO 8601, to the minute. null: never used.
+    """
+    live_session_count: Annotated[int, Field(alias="liveSessionCount")]
+    """
+    The agent sessions it started that are not over.
+    """
+    manages: bool | None
+    """
+    true: its key may manage, as its person. false: it only starts agent sessions (onecli login --use-only). null when signed out.
+    """
+    name: str
+    organization: DeviceOrganization
+    signed_in_at: Annotated[str | None, Field(alias="signedInAt")]
+    """
+    ISO 8601. When its key was made. null when signed out.
+    """
+    status: Annotated[Literal["signed_in", "signed_out", "paused"], OpenEnum]
+    """
+    signed_in: it holds a live device key. signed_out: its key ran out or was replaced; the agent sessions it started run until they end or the device is signed out, and onecli login on it signs it in again. paused: paused before devices could no longer be paused; sign it out.
+    """
+
+
+class DeviceOrganization(Model):
+    id: str
+    name: str
 
 
 class Error(Model):
@@ -844,89 +886,31 @@ class Health(Model):
     """
 
 
-class Identity(Model):
-    auth_key_count: Annotated[int, Field(alias="authKeyCount")]
-    """
-    Its auth keys that are neither revoked nor run out.
-    """
-    can_change: Annotated[bool, Field(alias="canChange")]
-    """
-    Whether you may rename, pause, turn on and delete it, and for a vault's identity make and revoke its auth keys. Always false when an identity reads itself.
-    """
-    created_at: Annotated[str, Field(alias="createdAt")]
-    """
-    ISO 8601.
-    """
-    created_by: Annotated[IdentityCreatedBy, Field(alias="createdBy")]
-    """
-    Names only: never a key's id. An identity is shown no people: when it reads itself (GET /v2/identity) both are null.
-    """
-    description: str | None
-    id: str
-    kind: Annotated[Literal["vault", "computer"], OpenEnum]
-    """
-    vault: it belongs to one vault and reaches that vault. computer: a person's computer, made by onecli login, which reaches the vaults its person can use.
-    """
-    last_used_at: Annotated[str | None, Field(alias="lastUsedAt")]
-    """
-    ISO 8601, to the minute. null: never used.
-    """
-    live_session_count: Annotated[int, Field(alias="liveSessionCount")]
-    """
-    The agent sessions it started that are not over.
-    """
-    name: str
-    owner: IdentityOwner | None
-    """
-    A computer's person. null for a vault's identity.
-    """
-    paused: bool
-    """
-    true: a person paused it. Its auth keys are refused and its agent sessions are paused, until it is turned on again.
-    """
-    vault_id: Annotated[str | None, Field(alias="vaultId")]
-    """
-    The vault of a vault's identity. null for a computer.
-    """
-
-
-class IdentityCreatedBy(Model):
-    """
-    Names only: never a key's id. An identity is shown no people: when it reads itself (GET /v2/identity) both are null.
-    """
-
-    key_name: Annotated[str | None, Field(alias="keyName")]
-    """
-    The name of the API key that made it. null: a person made it in the dashboard, onecli login did (a sign-in's auth key has no API key behind it), or an identity reads itself.
-    """
-    person: str | None
-    """
-    The name of who made it, or their email. null: the account is gone, or an identity reads itself.
-    """
-
-
-class IdentityOwner(Model):
-    """
-    A computer's person. null for a vault's identity.
-    """
-
-    email: str
-    id: str
-    name: str
-
-
 class IdentitySelf(Model):
-    auth_key: Annotated[IdentitySelfAuthKey, Field(alias="authKey")]
+    identity: IdentitySelfIdentity
+    key: IdentitySelfKey
     """
-    The auth key this call was made with.
+    The key this call was made with: a machine's auth key, or a device key.
     """
-    identity: Identity
     organization: IdentitySelfOrganization
 
 
-class IdentitySelfAuthKey(Model):
+class IdentitySelfIdentity(Model):
+    id: str
+    kind: Annotated[Literal["machine", "device"], OpenEnum]
     """
-    The auth key this call was made with.
+    machine: a machine identity, which belongs to one vault. device: a person's device, signed in by onecli login, which reaches what its person can use.
+    """
+    name: str
+    vault_id: Annotated[str | None, Field(alias="vaultId")]
+    """
+    A machine's vault. null for a device.
+    """
+
+
+class IdentitySelfKey(Model):
+    """
+    The key this call was made with: a machine's auth key, or a device key.
     """
 
     expires_at: Annotated[str, Field(alias="expiresAt")]
@@ -944,21 +928,16 @@ class IdentitySelfOrganization(Model):
 
 
 class Key(Model):
-    agent_kind: Annotated[str | None, Field(alias="agentKind")]
-    """
-    For a key `onecli login` made: which agent signed in (claude, codex, ...), as the CLI said. A label only. null: unknown.
-    """
     auth_key_count: Annotated[int, Field(alias="authKeyCount")]
     """
-    The live auth keys this key made. Revoking the key leaves them working, unless revokeAuthKeys=true. The auth key of a sign-in (onecli login) is not counted: the sign-in made it, not the API key it also made.
+    The live auth keys of machine identities this key made. Revoking the key leaves them working, unless revokeAuthKeys=true.
     """
     created_at: Annotated[str, Field(alias="createdAt")]
     """
     ISO 8601.
     """
     created_via: Annotated[
-        Annotated[Literal["dashboard", "api", "cli_login", "migrated"], OpenEnum],
-        Field(alias="createdVia"),
+        Annotated[Literal["dashboard", "api", "migrated"], OpenEnum], Field(alias="createdVia")
     ]
     expires_at: Annotated[str | None, Field(alias="expiresAt")]
     """
@@ -990,6 +969,59 @@ class LlmKeyCreate(Model):
     value: str
     """
     The key itself. Stored encrypted. No answer ever carries it back.
+    """
+
+
+class Machine(Model):
+    auth_key_count: Annotated[int, Field(alias="authKeyCount")]
+    """
+    Its auth keys that are neither revoked nor run out.
+    """
+    can_change: Annotated[bool, Field(alias="canChange")]
+    """
+    Whether you may rename, pause, turn on and delete it, and make and revoke its auth keys.
+    """
+    created_at: Annotated[str, Field(alias="createdAt")]
+    """
+    ISO 8601.
+    """
+    created_by: Annotated[MachineCreatedBy, Field(alias="createdBy")]
+    """
+    Names only: never a key's id.
+    """
+    description: str | None
+    id: str
+    last_used_at: Annotated[str | None, Field(alias="lastUsedAt")]
+    """
+    ISO 8601, to the minute. null: never used.
+    """
+    live_session_count: Annotated[int, Field(alias="liveSessionCount")]
+    """
+    The agent sessions it started that are not over.
+    """
+    name: str
+    paused: bool
+    """
+    true: a person paused it. Its auth keys are refused and its agent sessions are paused, until it is turned on again.
+    """
+    vault_id: Annotated[str, Field(alias="vaultId")]
+    """
+    The vault it belongs to.
+    """
+
+
+class MachineCreatedBy(Model):
+    """
+    Names only: never a key's id.
+    """
+
+    key_name: Annotated[str | None, Field(alias="keyName")]
+    """
+    The name of the API key that made it. null: a person made it in the dashboard.
+    """
+    person: str | None
+    """
+    The name of who made it, or their email. null: the account is gone.
     """
 
 
@@ -1367,6 +1399,10 @@ class QueryParamInjection(Model):
     param_name: Annotated[str, Field(alias="paramName")]
 
 
+class RenameDevice(Model):
+    name: str
+
+
 class ReplaceServiceValue(Model):
     value: str
     """
@@ -1629,7 +1665,7 @@ class Source(Model):
 
 class StartAgentSession(Model):
     """
-    Send exactly one of vaultId and vaultName (a vault's identity may send neither). Send at most one of expiresIn, expiresAt and noExpiry. None: the session runs for 1 hour.
+    Send exactly one of vaultId and vaultName (a machine may send neither). Send at most one of expiresIn, expiresAt and noExpiry. None: the session runs for 1 hour.
     """
 
     expires_at: Annotated[str | None, Field(alias="expiresAt")] = None
@@ -1670,7 +1706,7 @@ class StartAgentSession(Model):
     """
     vault_id: Annotated[str | None, Field(alias="vaultId")] = None
     """
-    The vault the session is on, by id. One you can use. Send this or vaultName. Only a vault's identity may leave both out: the session is then on its own vault.
+    The vault the session is on, by id. One you can use. Send this or vaultName. Only a machine may leave both out: the session is then on its own vault.
     """
     vault_name: Annotated[str | None, Field(alias="vaultName")] = None
     """
@@ -1792,7 +1828,7 @@ class ToolPermissionWrite(Model):
     tool: str
 
 
-class UpdateIdentity(Model):
+class UpdateMachine(Model):
     description: str | None = None
     """
     null or empty: no description.

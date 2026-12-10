@@ -1,7 +1,7 @@
 # Made from src/onecli/_async/_resources.py by scripts/gen_sync.py. Do not edit.
 """The resources of the owner part and of the identity part.
 
-Vaults, services, agent sessions, access requests, approvals, keys, identities
+Vaults, services, agent sessions, access requests, approvals, keys, machines
 and their auth keys, rules and activity. The identity part has the reads of
 vaults and services, and agent sessions.
 """
@@ -33,11 +33,10 @@ from onecli.types import (
     ApprovalDecision,
     ApprovalList,
     AuthKey,
-    Identity,
-    IdentityKind,
     InjectionConfig,
     Key,
     LlmProvider,
+    Machine,
     NewAuthKey,
     OrgRule,
     OrgRuleAction,
@@ -72,8 +71,8 @@ __all__ = [
     "AgentSessions",
     "Approvals",
     "AuthKeys",
-    "Identities",
     "Keys",
+    "Machines",
     "OrgRules",
     "ServiceReads",
     "Services",
@@ -106,13 +105,13 @@ _NEEDS_ONE_VAULT: Final = "agent_sessions.create needs a vault_id or a vault_nam
 # The identity part's rule for a vault that was given and names nothing.
 _EMPTY_VAULT: Final = (
     "agent_sessions.create: a vault_id or a vault_name that is given must be text "
-    "that is not empty. Leave both out to start on the identity's own vault."
+    "that is not empty. Leave both out to start on the machine's own vault."
 )
 # For a new auth key whose answer never came: the key may exist with nobody holding it.
 _AUTH_KEY_LOST: Final = (
-    "The call may have run: an auth key may have been made. List the identity's "
-    "auth keys with auth_keys.list(identity_id) and revoke the one with your name "
-    "with auth_keys.revoke(identity_id, key_id)."
+    "The call may have run: an auth key may have been made. List the machine's "
+    "auth keys with auth_keys.list(machine_id) and revoke the one with your name "
+    "with auth_keys.revoke(machine_id, key_id)."
 )
 
 
@@ -701,7 +700,7 @@ class AgentSessions(Generic[_VaultOptionalT]):
 
     def __init__(self, http: Http, *, vault_optional: bool = False) -> None:
         self._http = http
-        # The identity part: a vault's identity has one vault, so a start may name none.
+        # The identity part: a machine has one vault, so a start may name none.
         self._vault_optional = vault_optional
 
     def list(
@@ -873,8 +872,8 @@ class AgentSessions(Generic[_VaultOptionalT]):
         ``with``). The token is in the answer once.
 
         Give the vault by ``vault_id`` or by its exact ``vault_name``. On the
-        identity part a vault's identity may leave both out: it has one vault.
-        A computer names one of its person's vaults.
+        identity part a machine may leave both out: it has one vault.
+        A device names one of its person's vaults.
         ``services`` is required: ``"all"`` for every service the vault has
         now, or the ids of the ones the session may use. Nothing is ever given
         by default. ``source_ids`` adds password managers paired with the
@@ -888,9 +887,11 @@ class AgentSessions(Generic[_VaultOptionalT]):
         ``ttl_seconds`` (300 to 7776000) or ``expires_at``. It lives until it
         is ended only with ``no_expiry=True``. With a managing key, a session
         never ends after the key does: ``expires_at`` in the answer says when
-        it ends. With an identity's auth key the session is not tied to the
-        key: the key's end or revoke does not end it. ``home`` is the folder in the
-        sandbox for the certificate files (default ``/tmp/onecli``).
+        it ends. With a machine's auth key or a device key the session
+        belongs to the machine or the device, not to the key: the key running
+        out or being revoked does not end it. Deleting the machine or signing
+        the device out does. ``home`` is the folder in the sandbox for the
+        certificate files (default ``/tmp/onecli``).
 
         The answer shows the token once, so this call is never sent again
         after it may have run. It is tried again only when the server was too
@@ -909,7 +910,7 @@ class AgentSessions(Generic[_VaultOptionalT]):
         if not (by_id or by_name):
             if not self._vault_optional:
                 raise OneCLIError(_NEEDS_ONE_VAULT)
-            # Only both left out means the identity's own vault. An empty one is
+            # Only both left out means the machine's own vault. An empty one is
             # most often a variable that was never set.
             if vault_id is not None or vault_name is not None:
                 raise OneCLIError(_EMPTY_VAULT)
@@ -1125,7 +1126,7 @@ class AccessRequests:
         session asked for. ``status``: only requests in this state, and
         ``"pending"`` gives the ones that wait for an answer. Left out: every
         state. A key needs the ``approve`` permission: one with ``manage``
-        alone gets 403, and so does an identity's auth key. What an agent can
+        alone gets 403, and so does a machine's auth key. What an agent can
         reach never sees or answers what waits on a person.
         """
         data = self._http.json(
@@ -1289,10 +1290,11 @@ class Keys:
         )
 
 
-class Identities:
-    """The identities of a vault, and a person's computers as a vault shows them.
+class Machines:
+    """The machine identities of a vault (machines, for short).
 
-    An identity starts agent sessions with an auth key and can do nothing else.
+    A machine belongs to one vault. It starts agent sessions there with an
+    auth key and can do nothing else.
     """
 
     def __init__(self, http: Http) -> None:
@@ -1302,41 +1304,34 @@ class Identities:
         self,
         vault_id: str,
         *,
-        kind: IdentityKind | None = None,
         limit: int | None = None,
         cursor: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> Page[Identity]:
-        """One page of a vault's identities, newest first. Never an auth key.
-
-        ``kind="computer"`` lists the computers of the people who can use the
-        vault instead. Left out, the server lists the vault's own identities.
-        """
+    ) -> Page[Machine]:
+        """One page of a vault's machines, newest first. Never an auth key."""
         data = self._http.json(
             "GET",
-            f"/v2/vaults/{seg(vault_id)}/identities",
-            query={"kind": kind, "limit": limit, "cursor": cursor},
+            f"/v2/vaults/{seg(vault_id)}/machines",
+            query={"limit": limit, "cursor": cursor},
             timeout=timeout,
             max_retries=max_retries,
         )
-        return decode(Page[Identity], data)
+        return decode(Page[Machine], data)
 
     def iterate(
         self,
         vault_id: str,
         *,
-        kind: IdentityKind | None = None,
         limit: int | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> Iterator[Identity]:
-        """Every identity of a vault, page by page. ``kind`` is ``list``'s."""
+    ) -> Iterator[Machine]:
+        """Every machine of a vault, page by page."""
 
-        def load(cursor: str | None) -> Page[Identity]:
+        def load(cursor: str | None) -> Page[Machine]:
             return self.list(
                 vault_id,
-                kind=kind,
                 limit=limit,
                 cursor=cursor,
                 timeout=timeout,
@@ -1354,44 +1349,43 @@ class Identities:
         idempotency_key: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> Identity:
-        """Make an identity that belongs to a vault and reaches it.
+    ) -> Machine:
+        """Make a machine that belongs to a vault and reaches it.
 
-        It has no auth key yet: ``auth_keys.create`` makes one. A computer is
-        never made here: ``onecli login`` makes it. Safe to try again: the SDK
-        sends an Idempotency-Key (see ``vaults.create``).
+        It has no auth key yet: ``auth_keys.create`` makes one. Safe to try
+        again: the SDK sends an Idempotency-Key (see ``vaults.create``).
         """
         data = self._http.json(
             "POST",
-            f"/v2/vaults/{seg(vault_id)}/identities",
+            f"/v2/vaults/{seg(vault_id)}/machines",
             body=_body(name=name, description=description),
             keyed=True,
             idempotency_key=idempotency_key,
             timeout=timeout,
             max_retries=max_retries,
         )
-        return decode(Identity, data)
+        return decode(Machine, data)
 
     def get(
-        self, identity_id: str, *, timeout: float | None = None, max_retries: int | None = None
-    ) -> Identity:
-        """One identity."""
+        self, machine_id: str, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> Machine:
+        """One machine. A device's id: 404."""
         data = self._http.json(
-            "GET", f"/v2/identities/{seg(identity_id)}", timeout=timeout, max_retries=max_retries
+            "GET", f"/v2/machines/{seg(machine_id)}", timeout=timeout, max_retries=max_retries
         )
-        return decode(Identity, data)
+        return decode(Machine, data)
 
     def update(
         self,
-        identity_id: str,
+        machine_id: str,
         *,
         name: str | None = None,
         description: str | NotGiven | None = NOT_GIVEN,
         paused: bool | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> Identity:
-        """Rename, describe, pause or turn on an identity. Only what you give is sent.
+    ) -> Machine:
+        """Rename, describe, pause or turn on a machine. Only what you give is sent.
 
         ``paused=True`` refuses its auth keys and pauses its agent sessions at
         once. ``paused=False`` brings back the same keys and the sessions that
@@ -1403,29 +1397,29 @@ class Identities:
             body["description"] = description
         data = self._http.json(
             "PATCH",
-            f"/v2/identities/{seg(identity_id)}",
+            f"/v2/machines/{seg(machine_id)}",
             body=body,
             timeout=timeout,
             max_retries=max_retries,
         )
-        return decode(Identity, data)
+        return decode(Machine, data)
 
     def delete(
-        self, identity_id: str, *, timeout: float | None = None, max_retries: int | None = None
+        self, machine_id: str, *, timeout: float | None = None, max_retries: int | None = None
     ) -> None:
-        """Delete an identity for good.
+        """Delete a machine for good.
 
         Its auth keys are revoked and the agent sessions it started end, at once.
         """
         self._http.json(
-            "DELETE", f"/v2/identities/{seg(identity_id)}", timeout=timeout, max_retries=max_retries
+            "DELETE", f"/v2/machines/{seg(machine_id)}", timeout=timeout, max_retries=max_retries
         )
 
 
 class AuthKeys:
-    """The auth keys of an identity.
+    """The auth keys of a machine.
 
-    An identity may hold several live ones, so one can replace another with no gap.
+    A machine may hold several live ones, so one can replace another with no gap.
     """
 
     def __init__(self, http: Http) -> None:
@@ -1433,20 +1427,20 @@ class AuthKeys:
 
     def list(
         self,
-        identity_id: str,
+        machine_id: str,
         *,
         limit: int | None = None,
         cursor: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
     ) -> Page[AuthKey]:
-        """One page of an identity's auth keys, newest first. Never the key itself.
+        """One page of a machine's auth keys, newest first. Never the key itself.
 
         The live keys and the ones that ran out. A revoked key is not listed.
         """
         data = self._http.json(
             "GET",
-            f"/v2/identities/{seg(identity_id)}/auth-keys",
+            f"/v2/machines/{seg(machine_id)}/auth-keys",
             query={"limit": limit, "cursor": cursor},
             timeout=timeout,
             max_retries=max_retries,
@@ -1454,45 +1448,44 @@ class AuthKeys:
         return decode(Page[AuthKey], data)
 
     def iterate(
-        self, identity_id: str, *, timeout: float | None = None, max_retries: int | None = None
+        self, machine_id: str, *, timeout: float | None = None, max_retries: int | None = None
     ) -> Iterator[AuthKey]:
-        """Every auth key of an identity, page by page."""
+        """Every auth key of a machine, page by page."""
 
         def load(cursor: str | None) -> Page[AuthKey]:
-            return self.list(identity_id, cursor=cursor, timeout=timeout, max_retries=max_retries)
+            return self.list(machine_id, cursor=cursor, timeout=timeout, max_retries=max_retries)
 
         return paginate(load)
 
     def create(
         self,
-        identity_id: str,
+        machine_id: str,
         *,
         name: str,
         expires_in_days: int | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
     ) -> CreatedAuthKey:
-        """Make an auth key for a vault's identity.
+        """Make an auth key for a machine.
 
         It ends after ``expires_in_days`` (1 to 365, 90 when left out): there
-        is no key that never ends. A computer's auth key is made only by
-        ``onecli login``: 409 here.
+        is no key that never ends.
 
         The answer shows the key once, so this call is never sent again after
         it may have run: a second send could make a second key. It is tried
         again only when the server was too busy to start it (429). It sends no
         Idempotency-Key: the server refuses one here. Do not put a retry of
         your own around it either. When it fails with no answer, a key may
-        have been made that nobody holds: list the identity's auth keys,
+        have been made that nobody holds: list the machine's auth keys,
         revoke the one with your name, and only then make another. The same
         error comes when the server's answer cannot be read.
 
-        Two live auth keys of one identity cannot have the same name: 409, and
+        Two live auth keys of one machine cannot have the same name: 409, and
         ``details[0].issue`` is ``name_taken``.
         """
         data = self._http.json(
             "POST",
-            f"/v2/identities/{seg(identity_id)}/auth-keys",
+            f"/v2/machines/{seg(machine_id)}/auth-keys",
             body=_body(name=name, expiresInDays=expires_in_days),
             if_lost=_AUTH_KEY_LOST,
             timeout=timeout,
@@ -1510,7 +1503,7 @@ class AuthKeys:
 
     def revoke(
         self,
-        identity_id: str,
+        machine_id: str,
         key_id: str,
         *,
         end_sessions: bool = False,
@@ -1523,7 +1516,7 @@ class AuthKeys:
         """
         self._http.json(
             "DELETE",
-            f"/v2/identities/{seg(identity_id)}/auth-keys/{seg(key_id)}",
+            f"/v2/machines/{seg(machine_id)}/auth-keys/{seg(key_id)}",
             query=_destroys("endSessions", "end_sessions", end_sessions),
             timeout=timeout,
             max_retries=max_retries,

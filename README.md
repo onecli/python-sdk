@@ -36,12 +36,12 @@ You install `onecli-sdk` and import `onecli` (`from onecli import OneCLI`). Pyth
 
 ## Three parts, one package
 
-A vault holds **services**: keys and app connections. An **agent session** is a token for chosen services of one vault, with an end date. An **identity** is what starts agent sessions with an **auth key**, and can do nothing else. The SDK has an **owner part**, an **identity part** and a **session's own part**. The key you hold picks the part.
+A vault holds **services**: keys and app connections. An **agent session** is a token for chosen services of one vault, with an end date. An **identity** starts agent sessions and can do nothing else: a **machine** (a machine identity, which belongs to one vault and holds **auth keys**) or a **device** (a person's device, signed in with `onecli login`, which holds a **device key**). The SDK has an **owner part**, an **identity part** and a **session's own part**. The key you hold picks the part.
 
 | Part | Made with | Key | Can |
 | --- | --- | --- | --- |
-| Owner | `OneCLI(key=...)` | a managing key (`oc_key_...`) | manage vaults and services, identities and their auth keys, start and end agent sessions, answer requests |
-| Identity | `OneCLI.identity()` | an identity's auth key (`oc_auth_...`) | start agent sessions on the vaults it reaches, change and end the ones it started, read those vaults and their services. Nothing else |
+| Owner | `OneCLI(key=...)` | a managing key (`oc_key_...`), or a device key that may manage | manage vaults and services, machines and their auth keys, start and end agent sessions, answer requests |
+| Identity | `OneCLI.identity()` | a machine's auth key (`oc_auth_...`) or a device key (`oc_device_...`) | start agent sessions on the vaults it reaches, change and end the ones it started, read those vaults and their services. Nothing else |
 | The session's own | `OneCLI.agent_session()` | the session's token (`oc_agent_...`) | see the services it was given, check a call, ask a person for one more service or more time, set up a sandbox, end itself |
 
 A key of the wrong kind raises at once, before any network call, and the message names the right part. The server checks every call anyway: a session's token and an auth key never reach a managing call, and a session can never give itself a service or more time.
@@ -52,7 +52,7 @@ No key at all? [`OneCLI.request_session()`](#an-agent-that-asks-for-a-session-wi
 
 Code that only starts agent sessions, such as a CI job or a server that runs agents in sandboxes, should hold an auth key and not a managing key. An auth key cannot read a value, change a vault, make a key or answer a request, so a leaked one costs far less.
 
-A person who manages a vault makes an identity for it and an auth key in the dashboard, or with the [owner part](#identities-and-auth-keys). Keep the auth key in `ONECLI_AUTH_KEY`, beside your own code.
+A person who manages a vault makes a machine for it and an auth key in the dashboard, or with the [owner part](#machines-and-auth-keys). On a person's own device, `onecli login` stores a device key instead. Keep the auth key in `ONECLI_AUTH_KEY`, beside your own code.
 
 ```python
 from onecli import OneCLI
@@ -70,14 +70,14 @@ with (
 
 The session is the same `AgentSession` the owner part answers: see [An agent session for a sandbox](#an-agent-session-for-a-sandbox). The sandbox gets `session.env`, which holds the session's token only. **The auth key never goes into the sandbox.**
 
-- **Which vault.** A vault's identity has one vault, so `vault_id` and `vault_name` can be left out. A computer (the identity `onecli login` makes for a person's computer) reaches every vault its person can use, so it names one. A vault the identity does not reach answers 404. An empty `vault_id` or `vault_name` is refused: leave both out to mean the identity's own vault.
-- **Its own sessions only.** `identity.agent_sessions.list()` shows the sessions this identity started, and another one's session answers 404.
-- **No tie to the key.** An auth key always ends (90 days unless set, 365 at most). Its end or its revoke does not end the sessions it started: they belong to the identity.
-- **Paused or deleted.** A person can pause an identity: its auth keys answer 403 (`error.details[0].issue` is `identity_paused`) and its sessions are paused, until it is turned on again. Deleting it revokes its auth keys and ends its sessions. An auth key that ran out, was revoked or belongs to a deleted identity answers 401. A call an identity may not make answers 403 with `identity_not_allowed`.
+- **Which vault.** A machine has one vault, so `vault_id` and `vault_name` can be left out. A device reaches every vault its person can use, so it names one. A vault the identity does not reach answers 404. An empty `vault_id` or `vault_name` is refused: leave both out to mean the machine's own vault.
+- **Its own sessions only.** `identity.agent_sessions.list()` shows the sessions this identity started, and another one's session answers 404. A device key that may manage acts as its person here instead, and sees what its person sees. A session a device starts is the device's, and signing the device out ends it.
+- **No tie to the key.** An auth key always ends (90 days unless set, 365 at most), and a device key after 90 days. Its end or its revoke does not end the sessions it started: they belong to the identity.
+- **Paused or deleted.** A person can pause a machine: its auth keys answer 403 (`error.details[0].issue` is `identity_paused`) and its sessions are paused, until it is turned on again. Deleting it revokes its auth keys and ends its sessions. An auth key that ran out, was revoked or belongs to a deleted machine answers 401, and so does a signed-out device key (run `onecli login` again). A call an identity may not make answers 403 with `identity_not_allowed`.
 
 | Call | Route |
 | --- | --- |
-| `me()` (the identity, its organization, and the auth key that called with its end date) | `GET /v2/identity` |
+| `me()` (the identity, `machine` or `device`, its organization, and the key that called with its end date) | `GET /v2/identity` |
 | `vaults.list(q=, limit=, cursor=)`, `vaults.iterate()`, `vaults.get(id)`, `vaults.get_by_name(name)` | `GET /v2/vaults`, `GET /v2/vaults/:id` |
 | `vaults.sources(id)`, `vaults.iterate_sources(id)` | `GET /v2/vaults/:id/sources` |
 | `services.list(vault_id)`, `services.iterate(vault_id)` (never a value) | `GET /v2/vaults/:id/services` |
@@ -221,7 +221,7 @@ onecli.agent_sessions.extend(session.id, ttl_seconds=2 * 3600)  # a new end, cou
 
 Give at most one of the three (`extend` takes exactly one). Set the lifetime above your longest run: when it ends, the sandbox's calls start to fail. The server counts the time. A `datetime` with no timezone is refused: it could be any of 24 moments. A session started with a key never ends after the key does: its end is moved in to the key's, and `expires_at` in the answer says when. Revoking the key ends the sessions it started.
 
-A session is `live`, `paused`, `expired` (its end date passed) or `ended` (someone ended it, its key was revoked, or its identity was deleted). A `paused` one is not over, but its token does not work now, because what started it can no longer use the vault: a person who was taken off it, or an identity that is paused. `started_by` says which (`started_by.identity.paused`). It works again by itself when the starter can use the vault again, and until then it can still be renamed, changed and ended. One that is paused or over fails the same way everywhere, from the next call on:
+A session is `live`, `paused`, `expired` (its end date passed) or `ended` (someone ended it, its key was revoked, its machine was deleted, or its device was signed out). A `paused` one is not over, but its token does not work now, because what started it can no longer use the vault: a person who was taken off it, or a machine that is paused. `started_by` says which (`started_by.identity.paused`). It works again by itself when the starter can use the vault again, and until then it can still be renamed, changed and ended. One that is paused or over fails the same way everywhere, from the next call on:
 
 - Through the proxy, the gateway refuses the tunnel with 407. `curl` exits with code 56 (`CONNECT tunnel failed, response 407`).
 - `session.base_url(host)` and the API answer 401. To the session's own token the API says why in `error.code`: `session_over` (it ended or ran out: start a new one) or `session_paused` (do not start a new one: the same token works again when what started it can use the vault again). `end()` on a paused session raises that 401, because the session is not over. A person, a key or the identity that started it ends it with `agent_sessions.end(id)`.
@@ -341,7 +341,7 @@ with OneCLI.agent_session() as me:
 
 ## Access requests
 
-What live sessions asked for, on the owner part. **Every call here asks a key for `approve`**, the list and the read too. A key with `manage` alone gets 403, and so does an identity's auth key: what a computer holds for an agent can neither see nor answer what waits on a person.
+What live sessions asked for, on the owner part. **Every call here asks a key for `approve`**, the list and the read too. A key with `manage` alone gets 403, and so does an identity's key: what a machine or a device holds for an agent can neither see nor answer what waits on a person.
 
 ```python
 with OneCLI(key=os.environ["ONECLI_APPROVE_KEY"]) as approver:
@@ -423,12 +423,12 @@ Ids, and the one value a call is about (a key's new value, a version), come firs
 | `agent_sessions.add_service(id, service_id)`, `agent_sessions.remove_service(id, service_id)` (a service's id or a source's) | `PUT`, `DELETE /v2/agent-sessions/:id/services/:serviceId` |
 | `access_requests.list(vault=, session=, status=)`, `.iterate()`, `.get(id)`, `.allow(id, service_id=)`, `.deny(id)` (a key needs `approve`) | `/v2/access-requests` |
 | `approvals.list(vault=)`, `approvals.decide(id, vault=, decision=)` (a key needs `approve`) | `/v2/approvals` |
-| `identities.list(vault_id, kind=, limit=, cursor=)`, `identities.iterate(vault_id, kind=)` (`kind`: `vault` for the vault's own identities, the default, or `computer` for the computers of the people who can use the vault) | `GET /v2/vaults/:id/identities` |
-| `identities.create(vault_id, name=, description=)` | `POST /v2/vaults/:id/identities` |
-| `identities.get(id)`, `identities.update(id, name=, description=, paused=)`, `identities.delete(id)` | `/v2/identities/:id` |
-| `auth_keys.list(identity_id, limit=, cursor=)`, `auth_keys.iterate(identity_id)` (never the key itself) | `GET /v2/identities/:id/auth-keys` |
-| `auth_keys.create(identity_id, name=, expires_in_days=)` (the key is shown once) | `POST /v2/identities/:id/auth-keys` |
-| `auth_keys.revoke(identity_id, key_id, end_sessions=)` | `DELETE /v2/identities/:id/auth-keys/:keyId` |
+| `machines.list(vault_id, limit=, cursor=)`, `machines.iterate(vault_id)` | `GET /v2/vaults/:id/machines` |
+| `machines.create(vault_id, name=, description=)` | `POST /v2/vaults/:id/machines` |
+| `machines.get(id)`, `machines.update(id, name=, description=, paused=)`, `machines.delete(id)` | `/v2/machines/:id` |
+| `auth_keys.list(machine_id, limit=, cursor=)`, `auth_keys.iterate(machine_id)` (never the key itself) | `GET /v2/machines/:id/auth-keys` |
+| `auth_keys.create(machine_id, name=, expires_in_days=)` (the key is shown once) | `POST /v2/machines/:id/auth-keys` |
+| `auth_keys.revoke(machine_id, key_id, end_sessions=)` | `DELETE /v2/machines/:id/auth-keys/:keyId` |
 | `keys.list()`, `keys.iterate()`, `keys.get(id)`, `keys.revoke(id, revoke_auth_keys=)` (a key cannot make a key) | `/v2/keys` |
 | `org_rules.list()`, `.get(id)`, `.create(name=, action=, ...)`, `.update(id, ...)`, `.delete(id)` | `/v2/org/rules` |
 | `activity.list(vault=, session=, result=, from_=, to=)`, `activity.iterate()` | `GET /v2/activity` |
@@ -436,7 +436,7 @@ Ids, and the one value a call is about (a key's new value, a version), come firs
 | `health()` | `GET /v2/health`. Needs no key. |
 | `skill()` | `GET /v2/skill`: the OneCLI skill for agents as markdown. What OneCLI is, how to call an API through the gateway, and what to do when a call is held. Needs no key. |
 
-`list` gives one page (`page.data`, `page.next_cursor`). `iterate` walks every page: a `for` loop, or `async for` with `AsyncOneCLI`. In `org_rules.update`, `None` clears `conditions`, `description`, `rate_limit` and `rate_limit_window`, and in `identities.update` it clears `description`. Leave one out to keep it.
+`list` gives one page (`page.data`, `page.next_cursor`). `iterate` walks every page: a `for` loop, or `async for` with `AsyncOneCLI`. In `org_rules.update`, `None` clears `conditions`, `description`, `rate_limit` and `rate_limit_window`, and in `machines.update` it clears `description`. Leave one out to keep it.
 
 What a key may do:
 
@@ -445,24 +445,24 @@ What a key may do:
 | `manage` | Everything on the vaults its person can use, short of answering requests. A session it starts never ends after the key does. |
 | `approve` | Held calls (`approvals`) and access requests (`access_requests`). No other permission includes it. |
 
-A key has `manage`, `approve` or both. For code that only starts sessions there is no key permission: use an [identity's auth key](#start-a-session-with-an-auth-key).
+A key has `manage`, `approve` or both. For code that only starts sessions there is no key permission: use a [machine's auth key](#start-a-session-with-an-auth-key).
 
-### Identities and auth keys
+### Machines and auth keys
 
 ```python
-identity = onecli.identities.create(vault.id, name="nightly-ci")
+machine = onecli.machines.create(vault.id, name="nightly-ci")
 
-auth_key = onecli.auth_keys.create(identity.id, name="runner", expires_in_days=30)
+auth_key = onecli.auth_keys.create(machine.id, name="runner", expires_in_days=30)
 save_to_your_secret_store(
     "ONECLI_AUTH_KEY", auth_key.key
 )  # shown once, here: it cannot be read again
 ```
 
 - `auth_key.key` is the key itself. `repr(auth_key)` shows `'[redacted]'` for it, `str(auth_key)` is `CreatedAuthKey(<id>)`, and it cannot be pickled, as a session cannot. The Node SDK's `JSON.stringify` of one shows `[redacted]`: Python has no such print of an object, so there is nothing to match. `auth_key.expires_at` is when it ends, as the server set it.
-- **Replace a key with no gap.** An identity may hold several live auth keys: make the new one, switch your code to it, then `auth_keys.revoke(identity.id, old_key_id)`.
+- **Replace a key with no gap.** A machine may hold several live auth keys: make the new one, switch your code to it, then `auth_keys.revoke(machine.id, old_key_id)`.
 - `auth_keys.revoke` leaves the sessions the key started running. `end_sessions=True` ends them too.
-- `identities.update(id, paused=True)` refuses the identity's auth keys and pauses its sessions at once. `paused=False` brings back the same keys and the sessions that are not over. `identities.delete(id)` revokes its keys and ends its sessions for good.
-- A computer is made only by `onecli login`, and so is its auth key: `auth_keys.create` on one answers 409. Its person and an organization admin can pause and delete it. Someone who manages a vault sees it in `identities.list(vault_id, kind="computer")` and cannot change it: `can_change` on each identity says whether you may.
+- `machines.update(id, paused=True)` refuses the machine's auth keys and pauses its sessions at once. `paused=False` brings back the same keys and the sessions that are not over. `machines.delete(id)` revokes its keys and ends its sessions for good.
+- `can_change` on each machine says whether you may rename, pause and delete it, and make and revoke its auth keys. A device is not a machine: `onecli login` makes it, `onecli devices` manages it, and its id answers 404 here.
 - `keys.revoke(id)` leaves the auth keys that key made working. `revoke_auth_keys=True` revokes them too. `auth_key_count` on a key says how many are live.
 - `auth_keys.create` is never sent twice by the SDK after it may have run, and you should not wrap it in a retry of your own: see [Retries](#retries-timeouts-and-request-ids).
 
@@ -473,12 +473,12 @@ A call that failed is tried again only when that cannot do its work twice.
 | Call | Tried again on |
 | --- | --- |
 | Reads, `PUT` and `DELETE` | no answer (network, timeout), 429, 502, 503, 504 |
-| Creates that take an `Idempotency-Key`: `vaults.create`, `services.create`, `services.restore`, `services.restore_version`, `identities.create`, `org_rules.create` | The same. The SDK sends the key itself, one key for every try of a call. |
+| Creates that take an `Idempotency-Key`: `vaults.create`, `services.create`, `services.restore`, `services.restore_version`, `machines.create`, `org_rules.create` | The same. The SDK sends the key itself, one key for every try of a call. |
 | Every other call: `agent_sessions.create`, `auth_keys.create`, `request_session` and its poll, the session's `request` and `check`, a rename or another `PATCH` | 429 only, where the limiter answered before the call ran. These send no `Idempotency-Key`: the server refuses one. After a lost answer the call may have run, and a second run could start a second session or make a second auth key. |
 
 **Do not write a retry of your own around `agent_sessions.create`.** It shows a token once, so the server cannot give the first answer again. When it fails with no answer (a timeout, a dropped connection), a session may have started whose token nobody holds. List the live sessions (`agent_sessions.list(vault=..., q=name, status="live")`), end the stray one by its name with `agent_sessions.end(id)`, and only then start again. Give each session a `name` you can find it by.
 
-**The same holds for `auth_keys.create`.** It shows a key once. When it fails with no answer, a key may have been made that nobody holds: list the identity's auth keys (`auth_keys.list(identity_id)`), revoke the one with your name with `auth_keys.revoke(identity_id, key_id)`, and only then make another. Two live auth keys of one identity cannot have the same name (409, `name_taken`). The same error comes when the server's answer cannot be read: the key may have been made.
+**The same holds for `auth_keys.create`.** It shows a key once. When it fails with no answer, a key may have been made that nobody holds: list the machine's auth keys (`auth_keys.list(machine_id)`), revoke the one with your name with `auth_keys.revoke(machine_id, key_id)`, and only then make another. Two live auth keys of one machine cannot have the same name (409, `name_taken`). The same error comes when the server's answer cannot be read: the key may have been made.
 
 ```python
 from onecli import OneCLI, ResponseInfo
@@ -549,7 +549,7 @@ uv build && bash scripts/check-package.sh   # Build, install the wheel in an emp
 bash scripts/sync-spec.sh                   # Copy openapi/v2.json from ../onecli-cloud (origin/main) and regenerate
 CHECK=1 bash scripts/sync-spec.sh           # Exit 1 when the copy is out of date
 bash scripts/sync-fixtures.sh [CHECK]       # Copy (or check) node-sdk's session-env cases from ../node-sdk
-ONECLI_LIVE_URL=... ONECLI_LIVE_KEY=... uv run pytest tests/live --no-cov  # Live test, ends and deletes what it makes. ONECLI_LIVE_KEY is a key with manage only. Optional: ONECLI_LIVE_KEY_APPROVE (a key with approve), ONECLI_LIVE_KEY_OTHER (another organization's key) and ONECLI_LIVE_AUTH_KEY (an auth key of a vault's identity, for the identity part)
+ONECLI_LIVE_URL=... ONECLI_LIVE_KEY=... uv run pytest tests/live --no-cov  # Live test, ends and deletes what it makes. ONECLI_LIVE_KEY is a key with manage only. Optional: ONECLI_LIVE_KEY_APPROVE (a key with approve), ONECLI_LIVE_KEY_OTHER (another organization's key) and ONECLI_LIVE_AUTH_KEY (a machine's auth key, for the identity part)
 ```
 
 The async code in `src/onecli/_async` is written by hand. The sync code is made from it, so the two cannot drift: edit `_async`, then run `gen_sync.py`. `openapi/v2.json` is the server's API description, and the public types are made from it, so a change there shows up as a type error.

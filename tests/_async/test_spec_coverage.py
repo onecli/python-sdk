@@ -125,16 +125,16 @@ OWNER_CALLS: dict[str, Callable[[AsyncOneCLI], Awaitable[object]]] = {
     "keys.iterate": lambda oc: drain(oc.keys.iterate()),
     "keys.get": lambda oc: oc.keys.get("k1"),
     "keys.revoke": lambda oc: oc.keys.revoke("k1", revoke_auth_keys=True),
-    "identities.list": lambda oc: oc.identities.list("v1", kind="computer", limit=5, cursor="c1"),
-    "identities.iterate": lambda oc: drain(oc.identities.iterate("v1")),
-    "identities.create": lambda oc: oc.identities.create(
+    "machines.list": lambda oc: oc.machines.list("v1", limit=5, cursor="c1"),
+    "machines.iterate": lambda oc: drain(oc.machines.iterate("v1")),
+    "machines.create": lambda oc: oc.machines.create(
         "v1", name="ci", description="The nightly run."
     ),
-    "identities.get": lambda oc: oc.identities.get("d1"),
-    "identities.update": lambda oc: oc.identities.update(
+    "machines.get": lambda oc: oc.machines.get("d1"),
+    "machines.update": lambda oc: oc.machines.update(
         "d1", name="ci2", description=None, paused=True
     ),
-    "identities.delete": lambda oc: oc.identities.delete("d1"),
+    "machines.delete": lambda oc: oc.machines.delete("d1"),
     "auth_keys.list": lambda oc: oc.auth_keys.list("d1", limit=5, cursor="c1"),
     "auth_keys.iterate": lambda oc: drain(oc.auth_keys.iterate("d1")),
     "auth_keys.create": lambda oc: oc.auth_keys.create("d1", name="runner", expires_in_days=30),
@@ -186,7 +186,7 @@ IDENTITY_CALLS: dict[str, Callable[[AsyncOneCLIIdentity], Awaitable[object]]] = 
     ),
     "agent_sessions.iterate": lambda me: drain(me.agent_sessions.iterate()),
     "agent_sessions.get": lambda me: me.agent_sessions.get("s1"),
-    # No vault named: a vault's identity has one.
+    # No vault named: a machine has one.
     "agent_sessions.create": lambda me: me.agent_sessions.create(services="all"),
     "agent_sessions.rename": lambda me: me.agent_sessions.rename("s1", name="x"),
     "agent_sessions.extend": lambda me: me.agent_sessions.extend("s1", ttl_seconds=600),
@@ -216,15 +216,11 @@ NOT_COVERED: dict[str, str] = {
     "GET /v2/audit": "signed-in session only: the audit log.",
     "GET /v2/counts": "no SDK call yet: totals for the dashboard's overview.",
     "POST /v2/keys": "signed-in session only: a key can never make a key.",
-    "GET /v2/computers": (
-        "the CLI's own: a person's own computers, which `onecli login` makes. One is "
-        "read, paused and removed with identities.get, update and delete."
-    ),
-    "DELETE /v2/identity/auth-key": (
-        "the CLI's own: `onecli logout` turns off the auth key `onecli login` made. "
-        "Any other auth key is refused there (409)."
-    ),
-    "DELETE /v2/me/key": "the CLI's own: `onecli login` revokes the login key it replaces.",
+    "GET /v2/me/devices": "the CLI's own: a person's devices, which `onecli login` makes.",
+    "DELETE /v2/me/devices": "the CLI's own: signs out every device of a person.",
+    "PATCH /v2/me/devices/{id}": "the CLI's own: renames a device.",
+    "DELETE /v2/me/devices/{id}": "the CLI's own: signs one device out.",
+    "DELETE /v2/me/device": "the CLI's own: `onecli logout` signs the calling device out.",
     "GET /v2/me": "no SDK call yet: who the caller is and their organizations.",
     "PATCH /v2/me": "signed-in session only: a person changes their own name.",
     "PATCH /v2/org": "the owner, signed in: renames the organization.",
