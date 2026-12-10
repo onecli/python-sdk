@@ -1,6 +1,6 @@
 [project]
 name = "onecli-sdk"
-version = "0.5.0"
+version = "0.6.0"
 description = "Official Python SDK for OneCLI: manage vaults and their services, start agent sessions, and let a session see what it can use."
 readme = "README.md"
 license = "MIT"
