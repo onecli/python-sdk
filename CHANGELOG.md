@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/onecli/python-sdk/compare/v0.3.0...v0.4.0) (2026-12-10)
+
+
+### Features
+
+* identities and auth keys, and an identity part ([#9](https://github.com/onecli/python-sdk/issues/9)) ([37c98d0](https://github.com/onecli/python-sdk/commit/37c98d011ea894616d50a24af845190ca6c04c9b))
+
 ## [0.3.0](https://github.com/onecli/python-sdk/compare/v0.2.0...v0.3.0) (2026-12-09)
 
 
