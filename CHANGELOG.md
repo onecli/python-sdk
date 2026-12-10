@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/onecli/python-sdk/compare/v0.5.0...v0.6.0) (2026-12-10)
+
+
+### Features
+
+* remove access requests ([#13](https://github.com/onecli/python-sdk/issues/13)) ([883b7ee](https://github.com/onecli/python-sdk/commit/883b7ee314be590eeae0b49218428c75fc342a5b))
+
 ## [0.5.0](https://github.com/onecli/python-sdk/compare/v0.4.0...v0.5.0) (2026-12-10)
 
 
