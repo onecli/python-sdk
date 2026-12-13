@@ -29,7 +29,7 @@ STARTED = {
     "id": "ses_1",
     "name": "box",
     "vaultId": "vlt_1",
-    "vault": {"id": "vlt_1", "name": "Production", "logoUrl": None},
+    "vault": {"id": "vlt_1", "name": "Production", "logoUrl": None, "color": "navy"},
     "kind": "claude",
     "provider": "e2b",
     "runtime": "linux",
