@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/onecli/python-sdk/compare/v0.6.0...v0.7.0) (2026-12-13)
+
+
+### Features
+
+* match the API description (vault colour, no session confirmation) ([#15](https://github.com/onecli/python-sdk/issues/15)) ([3363bfb](https://github.com/onecli/python-sdk/commit/3363bfb803b4c8c57fbd3d63bd8ecd1b5eb96c4e))
+
 ## [0.6.0](https://github.com/onecli/python-sdk/compare/v0.5.0...v0.6.0) (2026-12-10)
 
 
