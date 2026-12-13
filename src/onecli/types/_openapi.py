@@ -271,6 +271,10 @@ class AgentSessionVault(Model):
     The session's vault: its vaultId, with the name the vault list shows.
     """
 
+    color: Annotated[Literal["navy", "steel", "plum", "wine", "clay", "ink"], OpenEnum]
+    """
+    The colour of the vault's default tile, as the vault's own answer gives it.
+    """
     id: str
     logo_url: Annotated[str | None, Field(alias="logoUrl")]
     """
@@ -606,10 +610,6 @@ class CollectedAgentSessionRequest(Model):
     """
     vault: AgentSessionVault
     vault_id: Annotated[str, Field(alias="vaultId")]
-
-
-class ConfirmIdentity(Model):
-    password: str
 
 
 class ConnectionTarget(Model):
@@ -1837,6 +1837,10 @@ class Vault(Model):
     can_manage: Annotated[bool, Field(alias="canManage")]
     """
     Whether you may rename, delete and share this vault. false: you can use it and its services, and a person who manages it makes the changes.
+    """
+    color: Annotated[Literal["navy", "steel", "plum", "wine", "clay", "ink"], OpenEnum]
+    """
+    The colour of the vault's default tile, drawn with its first letter when it has no image. Picked when the vault is made: the one this organization's vaults use least. It does not change when the vault is renamed.
     """
     created_at: Annotated[str, Field(alias="createdAt")]
     """
