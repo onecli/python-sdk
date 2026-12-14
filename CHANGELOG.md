@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/onecli/python-sdk/compare/v0.7.0...v0.7.1) (2026-12-14)
+
+
+### Documentation
+
+* an agent session's name is a label another session may share ([#17](https://github.com/onecli/python-sdk/issues/17)) ([568f8e2](https://github.com/onecli/python-sdk/commit/568f8e29e316a59024723789f5157936e3ad7143))
+
 ## [0.7.0](https://github.com/onecli/python-sdk/compare/v0.6.0...v0.7.0) (2026-12-13)
 
 
