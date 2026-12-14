@@ -87,6 +87,9 @@ class AgentSessionDetails(Model):
     ISO 8601. When the gateway last checked its token, to the minute. null: never used.
     """
     name: str
+    """
+    A label for a person to read. Another session may have the same name: a session is found by its id.
+    """
     provider: str | None
     """
     Where the agent runs: a short lowercase label. It never decides access. null: not known.
@@ -245,6 +248,9 @@ class AgentSessionSummary(Model):
     ISO 8601. When the gateway last checked its token, to the minute. null: never used.
     """
     name: str
+    """
+    A label for a person to read. Another session may have the same name: a session is found by its id.
+    """
     provider: str | None
     """
     Where the agent runs: a short lowercase label. It never decides access. null: not known.
@@ -448,7 +454,7 @@ class ApproveAgentSessionRequest(Model):
     """
     name: str | None = None
     """
-    1 to 64 characters. Unset: the name the agent asked for, else the server picks one.
+    1 to 64 characters. Another session may have the same name. Unset: the name the agent asked for, else the server picks one.
     """
     no_expiry: Annotated[Literal[True] | None, Field(alias="noExpiry")] = None
     """
@@ -551,7 +557,7 @@ class ChangeAgentSession(Model):
     """
     name: str | None = None
     """
-    The new name. 1 to 64 characters.
+    The new name. 1 to 64 characters. Another session may have the same name.
     """
     no_expiry: Annotated[Literal[True] | None, Field(alias="noExpiry")] = None
     """
@@ -583,6 +589,9 @@ class CollectedAgentSessionRequest(Model):
     ISO 8601. When the gateway last checked its token, to the minute. null: never used.
     """
     name: str
+    """
+    A label for a person to read. Another session may have the same name: a session is found by its id.
+    """
     provider: str | None
     """
     Where the agent runs: a short lowercase label. It never decides access. null: not known.
@@ -1594,7 +1603,7 @@ class StartAgentSession(Model):
     """
     name: str | None = None
     """
-    1 to 64 characters. Unset: the server names it from its kind or runtime and 4 hex characters.
+    1 to 64 characters. Another session may have the same name. Unset: the server names it from its kind or runtime and 4 hex characters.
     """
     no_expiry: Annotated[Literal[True] | None, Field(alias="noExpiry")] = None
     """
@@ -1633,7 +1642,7 @@ class StartAgentSessionRequest(Model):
     """
     name: str | None = None
     """
-    The name you ask for, 1 to 64 characters, with no control or invisible characters and no line break. Your person sees it as your own words and may change it. Unset: the server picks one.
+    The name you ask for, 1 to 64 characters, with no control or invisible characters and no line break. Your person sees it as your own words and may change it. Another session may have the same name. Unset: the server picks one.
     """
     runtime: str | None = None
     """
@@ -1665,6 +1674,9 @@ class StartedAgentSession(Model):
     ISO 8601. When the gateway last checked its token, to the minute. null: never used.
     """
     name: str
+    """
+    A label for a person to read. Another session may have the same name: a session is found by its id.
+    """
     provider: str | None
     """
     Where the agent runs: a short lowercase label. It never decides access. null: not known.

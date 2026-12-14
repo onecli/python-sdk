@@ -721,30 +721,32 @@ class TestTheOwnerPart:
             "GET /v2/agent-sessions/s2",
         ]
 
-    async def test_a_taken_name_says_so_in_the_first_detail(
+    async def test_a_conflict_says_why_in_the_first_detail(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The README's promise: 409, and details[0].issue is name_taken.
-        taken = {
+        # A start refused with 409: details[0] says why and on which field.
+        ambiguous = {
             "error": {
                 "code": "conflict",
-                "message": "A live session on this vault has this name.",
-                "details": [{"field": "name", "issue": "name_taken", "message": "Taken."}],
+                "message": "More than one vault has this name.",
+                "details": [{"field": "vaultName", "issue": "ambiguous", "message": "Ambiguous."}],
                 "requestId": None,
             }
         }
-        calls = record(monkeypatch, lambda _call: json_answer(409, taken))
+        over = {"error": {"code": "conflict", "message": "The session is over.", "requestId": None}}
+        calls = record(monkeypatch, in_order(json_answer(409, ambiguous), json_answer(409, over)))
         sessions = owner().agent_sessions
         with pytest.raises(OneCLIApiError) as started:
-            await sessions.create(vault_id="v1", services="all", name="box")
+            await sessions.create(vault_name="prod", services="all", name="box")
         with pytest.raises(OneCLIApiError) as renamed:
             await sessions.rename("s1", name="box")
         for caught in (started, renamed):
             assert (caught.value.status_code, caught.value.code) == (409, "conflict")
-            assert (caught.value.details[0].field, caught.value.details[0].issue) == (
-                "name",
-                "name_taken",
-            )
+        assert (started.value.details[0].field, started.value.details[0].issue) == (
+            "vaultName",
+            "ambiguous",
+        )
+        assert renamed.value.details == []
         # Neither is sent again: a 409 is an answer.
         assert lines(calls) == ["POST /v2/agent-sessions", "PATCH /v2/agent-sessions/s1"]
 
