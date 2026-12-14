@@ -231,7 +231,7 @@ Start a new session to go on.
 
 ### A session's name
 
-`name` is a label. Two live sessions on one vault cannot have the same name. A name that a live session on the vault has answers 409, and `error.details[0].issue` is `"name_taken"`. The name of a session that ended or ran out is free at once.
+`name` is a label for a person to read. Another session on the vault may have the same name, so a start or a rename is not refused for it. A session is found by its id.
 
 ### A vault by name
 
@@ -447,7 +447,7 @@ A call that failed is tried again only when that cannot do its work twice.
 | Creates that take an `Idempotency-Key`: `vaults.create`, `services.create`, `services.restore`, `services.restore_version`, `machines.create`, `org_rules.create` | The same. The SDK sends the key itself, one key for every try of a call. |
 | Every other call: `agent_sessions.create`, `auth_keys.create`, `request_session` and its poll, the session's `check`, a rename or another `PATCH` | 429 only, where the limiter answered before the call ran. These send no `Idempotency-Key`: the server refuses one. After a lost answer the call may have run, and a second run could start a second session or make a second auth key. |
 
-**Do not write a retry of your own around `agent_sessions.create`.** It shows a token once, so the server cannot give the first answer again. When it fails with no answer (a timeout, a dropped connection), a session may have started whose token nobody holds. List the live sessions (`agent_sessions.list(vault=..., q=name, status="live")`), end the stray one by its name with `agent_sessions.end(id)`, and only then start again. Give each session a `name` you can find it by.
+**Do not write a retry of your own around `agent_sessions.create`.** It shows a token once, so the server cannot give the first answer again. When it fails with no answer (a timeout, a dropped connection), a session may have started whose token nobody holds. List the live sessions (`agent_sessions.list(vault=..., q=name, status="live")`), end the stray one with `agent_sessions.end(id)`, and only then start again. Give each session a `name` you can find it by. Its `last_used_at` is `None`: nobody has used its token. Another session may have the same name, so starting again while the stray one lives is not refused: end the stray one first.
 
 **The same holds for `auth_keys.create`.** It shows a key once. When it fails with no answer, a key may have been made that nobody holds: list the machine's auth keys (`auth_keys.list(machine_id)`), revoke the one with your name with `auth_keys.revoke(machine_id, key_id)`, and only then make another. Two live auth keys of one machine cannot have the same name (409, `name_taken`). The same error comes when the server's answer cannot be read: the key may have been made.
 

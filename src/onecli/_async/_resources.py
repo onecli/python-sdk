@@ -878,10 +878,8 @@ class AsyncAgentSessions(Generic[_VaultOptionalT]):
         now, or the ids of the ones the session may use. Nothing is ever given
         by default. ``source_ids`` adds password managers paired with the
         vault (``vaults.sources`` lists them). ``name``, ``kind``,
-        ``provider`` and ``runtime`` are labels only. A name that a live
-        session on the vault has is refused (409, ``details[0].issue`` is
-        ``name_taken``). The name of a session that ended or ran out is free
-        at once.
+        ``provider`` and ``runtime`` are labels only. Another session on the
+        vault may have the same name. A session is found by its id.
 
         The session ends by itself after one hour unless you give
         ``ttl_seconds`` (300 to 7776000) or ``expires_at``. It lives until it
@@ -972,7 +970,11 @@ class AsyncAgentSessions(Generic[_VaultOptionalT]):
         timeout: float | None = None,
         max_retries: int | None = None,
     ) -> AgentSessionDetails:
-        """Give a live session a new name, 1 to 64 characters."""
+        """Give a live session a new name, 1 to 64 characters.
+
+        A name is a label: another session on the vault may have the same
+        name. A session is found by its id.
+        """
         data = await self._http.json(
             "PATCH",
             f"/v2/agent-sessions/{seg(session_id)}",
