@@ -263,6 +263,8 @@ class AgentSession(SandboxSession):
     services: list[AgentSessionService]
     """What the session was given when it started. Never a value."""
     service_count: int
+    request_count: int
+    """How many requests the session has sent through the gateway, whatever was decided."""
     created_at: str
     ended_at: str | None
     last_used_at: str | None
@@ -303,6 +305,7 @@ class AgentSession(SandboxSession):
         )
         self.services = _models(getattr(started, "services", None))
         self.service_count = getattr(started, "service_count", len(self.services))
+        self.request_count = getattr(started, "request_count", 0)
         self.created_at = getattr(started, "created_at", "")
         self.ended_at = getattr(started, "ended_at", None)
         self.last_used_at = getattr(started, "last_used_at", None)

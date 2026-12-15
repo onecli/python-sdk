@@ -40,6 +40,7 @@ STARTED = {
         {"id": "svc_2", "kind": "app", "name": "GitHub", "app": "github"},
     ],
     "serviceCount": 2,
+    "requestCount": 7,
     "createdAt": "2026-12-02T12:00:00.000Z",
     "expiresAt": "2026-12-02T13:00:00.000Z",
     "endedAt": None,
@@ -108,7 +109,7 @@ class TestTheSessionCreateAnswers:
             ("svc_1", "api_key", None),
             ("svc_2", "app", "github"),
         ]
-        assert session.service_count == 2
+        assert (session.service_count, session.request_count) == (2, 7)
         assert session.token == TOKEN
 
     def test_gives_the_sandbox_its_environment_the_setup_line_and_the_hosts(self) -> None:
@@ -160,7 +161,7 @@ class TestTheSessionCreateAnswers:
         session = make(end, {"id": "ses_1"})
         assert (session.name, session.vault_id, session.status) == ("", "", "live")
         assert (session.vault, session.started_by, session.services) == (None, None, [])
-        assert session.service_count == 0
+        assert (session.service_count, session.request_count) == (0, 0)
         no_token = r"^The server's answer had no agent session token that is safe to use\.$"
         with pytest.raises(OneCLIError, match=no_token):
             _ = session.env
