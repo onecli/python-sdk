@@ -724,8 +724,8 @@ class AgentSessions(Generic[_VaultOptionalT]):
         token does not work now), or ``"ended"`` for the ones that are over
         (ended or expired). ``identity``: only the sessions this identity
         started, by its id (one you cannot reach answers 404). The filters
-        work together. A row has ``service_count`` and no ``services``:
-        ``get`` gives them.
+        work together. Each row has its ``services``, by name, and their
+        ``service_count``.
         """
         data = self._http.json(
             "GET",
