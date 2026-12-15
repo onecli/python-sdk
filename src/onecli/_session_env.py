@@ -9,11 +9,14 @@ script behave the same. One value says more: ``NO_PROXY`` always names the API
 and the gateway. Two more names (``ONECLI_HOME``, ``ONECLI_PROFILE``) tell the
 script where to put its files, so the paths below are known before it runs.
 
-Git and gh get a few fixed names too (``_GIT_AND_GH_ENV``). SSH never reaches
-the gateway and an agent holds no SSH key, so git rewrites GitHub's SSH
-remotes to https (git 2.31 and later read ``GIT_CONFIG_COUNT``, ``_KEY_n`` and
-``_VALUE_n``). gh refuses to run without a token, so ``GH_TOKEN`` is a
-placeholder the gateway replaces with the session's credential.
+Git and gh get a few fixed names too (``_GH_AND_GIT_ENV``). gh refuses to run
+without a token, so ``GH_TOKEN`` is a placeholder the gateway replaces with
+the session's credential. SSH never reaches the gateway and an agent holds no
+SSH key, so git rewrites GitHub's SSH remotes to https (git 2.31 and later
+read ``GIT_CONFIG_COUNT``, ``_KEY_n`` and ``_VALUE_n``). These are the values
+``agent.env`` gives a shell that passed git no settings of its own. A sandbox
+whose image passes git settings this way loses them to these: put them first
+and move the rewrites after them, as ``agent.env`` does.
 
 Every value is checked against a strict set of characters first: they come
 from a server and end up in a shell's environment.
@@ -56,9 +59,12 @@ _HOME_RE: Final = re.compile(r"/[A-Za-z0-9._/-]+")
 # A host for the address form: a name or an IPv4 address, with a port if it has one.
 _UPSTREAM_RE: Final = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::([0-9]{1,5}))?")
 _PORT_MAX: Final = 65535
-# The names for git and gh, in the order the connect script writes them, after DENO_CERT.
-_GIT_AND_GH_ENV: Final[tuple[tuple[str, str], ...]] = (
-    ("GIT_CONFIG_COUNT", "4"),
+# The names for gh and git, in the order agent.env sets them, after DENO_CERT.
+# ONECLI_GIT_CONFIG_AT says where the rewrites start, so a shell that reads
+# agent.env as well adds them no second time.
+_GH_AND_GIT_ENV: Final[tuple[tuple[str, str], ...]] = (
+    ("GH_TOKEN", "onecli-gateway-placeholder"),
+    ("ONECLI_GIT_CONFIG_AT", "0"),
     ("GIT_CONFIG_KEY_0", "url.https://github.com/.insteadOf"),
     ("GIT_CONFIG_VALUE_0", "git@github.com:"),
     ("GIT_CONFIG_KEY_1", "url.https://github.com/.insteadOf"),
@@ -67,7 +73,7 @@ _GIT_AND_GH_ENV: Final[tuple[tuple[str, str], ...]] = (
     ("GIT_CONFIG_VALUE_2", "git@gist.github.com:"),
     ("GIT_CONFIG_KEY_3", "url.https://gist.github.com/.insteadOf"),
     ("GIT_CONFIG_VALUE_3", "ssh://git@gist.github.com/"),
-    ("GH_TOKEN", "onecli-gateway-placeholder"),
+    ("GIT_CONFIG_COUNT", "4"),
 )
 
 SETUP_COMMAND: Final = (
@@ -231,7 +237,7 @@ def build_session_env(
         "PGSSLROOTCERT": bundle_file,
         "AWS_CA_BUNDLE": bundle_file,
         "DENO_CERT": bundle_file,
-        **dict(_GIT_AND_GH_ENV),
+        **dict(_GH_AND_GIT_ENV),
     }
 
 
