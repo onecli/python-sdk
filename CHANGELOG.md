@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/onecli/python-sdk/compare/v0.7.1...v0.8.0) (2026-12-16)
+
+
+### Features
+
+* git and gh in the session env, and check with service_id ([#19](https://github.com/onecli/python-sdk/issues/19)) ([7533ae6](https://github.com/onecli/python-sdk/commit/7533ae6d505ca93838b0d58c278b373e52465a9b))
+
 ## [0.7.1](https://github.com/onecli/python-sdk/compare/v0.7.0...v0.7.1) (2026-12-14)
 
 
