@@ -97,10 +97,10 @@ class TestTheSandboxsEnvironment:
             given["gateway"], "api.example.com"
         )
 
-    def test_has_21_names_and_every_value_is_plain(self) -> None:
+    def test_has_32_names_and_every_value_is_plain(self) -> None:
         for case in FIXTURE:
             env = env_of(case)
-            assert len(env) == 21
+            assert len(env) == 32
             for value in env.values():
                 assert re.fullmatch(r"[A-Za-z0-9_.:/@,\[\]-]+", value)
 

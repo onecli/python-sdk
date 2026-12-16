@@ -68,6 +68,7 @@ _METHOD_RE: Final = re.compile(r"[A-Za-z]{1,16}")
 # JavaScript's /^https?:\/\/[^\s/?#]+/i: ASCII letters in either case, its own spaces.
 _CHECK_URL_RE: Final = re.compile(rf"[Hh][Tt][Tt][Pp][Ss]?://[^{JS_SPACE_CLASS}/?#]+")
 _MAX_CHECK_URL: Final = 8192
+_MAX_SERVICE_ID: Final = 64
 _UNAVAILABLE: Final = 503
 _TOO_MANY: Final = 429
 
@@ -250,6 +251,7 @@ class AsyncOneCLIAgentSession(_AsyncPart):
         method: str,
         url: str,
         *,
+        service_id: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
     ) -> SessionCheck | SessionCheckUnknown:
@@ -262,7 +264,11 @@ class AsyncOneCLIAgentSession(_AsyncPart):
         ``permission_not_set`` or ``permission_never``: the session has the
         service, and only a person can change what agents may do with it.
         When the server cannot tell (503), the answer is
-        ``decision="unknown"``.
+        ``decision="unknown"``. ``service_id`` asks about one service, as the
+        call's ``x-onecli-service-id`` header would pick it. Where several of
+        the session's services serve the call, the answer is for that one. An
+        id the session does not have answers ``blocked`` with code
+        ``service_not_found``.
         """
         if not _METHOD_RE.fullmatch(method):
             msg = "check: the method must be letters only, like GET."
@@ -270,11 +276,17 @@ class AsyncOneCLIAgentSession(_AsyncPart):
         if not _CHECK_URL_RE.match(url) or js_length(url) > _MAX_CHECK_URL:
             msg = "check: the url must be a full http or https address."
             raise OneCLIError(msg)
+        body = {"method": method.upper(), "url": url}
+        if service_id is not None:
+            if not 0 < js_length(service_id) <= _MAX_SERVICE_ID:
+                msg = "check: serviceId must be a service's id, from 1 to 64 characters."
+                raise OneCLIError(msg)
+            body["serviceId"] = service_id
         try:
             data = await self._http.json(
                 "POST",
                 "/v2/agent-sessions/me/check",
-                body={"method": method.upper(), "url": url},
+                body=body,
                 timeout=timeout,
                 max_retries=max_retries,
             )

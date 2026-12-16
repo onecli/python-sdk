@@ -94,13 +94,17 @@ class AgentSessionDetails(Model):
     """
     Where the agent runs: a short lowercase label. It never decides access. null: not known.
     """
+    request_count: Annotated[int, Field(alias="requestCount")]
+    """
+    How many requests the session has sent through the gateway since it started, whatever was decided: allowed, blocked, held for approval or rate limited.
+    """
     runtime: str | None
     """
     What the agent runs on, for example docker or macos. A label. null: not known.
     """
     service_count: Annotated[int, Field(alias="serviceCount")]
     """
-    How many services and sources the session may use.
+    How many services and sources the session may use: the length of services.
     """
     services: list[AgentSessionService]
     """
@@ -255,13 +259,21 @@ class AgentSessionSummary(Model):
     """
     Where the agent runs: a short lowercase label. It never decides access. null: not known.
     """
+    request_count: Annotated[int, Field(alias="requestCount")]
+    """
+    How many requests the session has sent through the gateway since it started, whatever was decided: allowed, blocked, held for approval or rate limited.
+    """
     runtime: str | None
     """
     What the agent runs on, for example docker or macos. A label. null: not known.
     """
     service_count: Annotated[int, Field(alias="serviceCount")]
     """
-    How many services and sources the session may use.
+    How many services and sources the session may use: the length of services.
+    """
+    services: list[AgentSessionService]
+    """
+    What the session may use, by name. Never a value.
     """
     started_by: Annotated[AgentSessionStartedBy, Field(alias="startedBy")]
     status: Annotated[Literal["live", "paused", "expired", "ended"], OpenEnum]
@@ -596,13 +608,17 @@ class CollectedAgentSessionRequest(Model):
     """
     Where the agent runs: a short lowercase label. It never decides access. null: not known.
     """
+    request_count: Annotated[int, Field(alias="requestCount")]
+    """
+    How many requests the session has sent through the gateway since it started, whatever was decided: allowed, blocked, held for approval or rate limited.
+    """
     runtime: str | None
     """
     What the agent runs on, for example docker or macos. A label. null: not known.
     """
     service_count: Annotated[int, Field(alias="serviceCount")]
     """
-    How many services and sources the session may use.
+    How many services and sources the session may use: the length of services.
     """
     services: list[AgentSessionService]
     """
@@ -1482,7 +1498,7 @@ class ServiceVersionRestored(Model):
 class SessionCheck(Model):
     code: str | None
     """
-    The error code the call itself would be answered with, when there is one. Three come with no_service, and service names the one they are about. not_in_session: the vault has the service and this session was not given it. Only a person can add it to the session, and then the same call works. permission_not_set: this session has the service, but what agents may do with it is not set on the vault. permission_never: this session has the service, and the vault is set to never give it to agents. For those two, only a person can change the permission, and then the same call works. A blocked call may carry a usage limit's code. null: none.
+    The error code the call itself would be answered with, when there is one. Three come with no_service, and service names the one they are about. not_in_session: the vault has the service and this session was not given it. Only a person can add it to the session, and then the same call works. permission_not_set: this session has the service, but what agents may do with it is not set on the vault. permission_never: this session has the service, and the vault is set to never give it to agents. For those two, only a person can change the permission, and then the same call works. A blocked call may carry a usage limit's code, or service_not_found when serviceId names none of your services for the call. null: none.
     """
     decision: Annotated[
         Literal["allowed", "blocked", "needs_approval", "no_service", "destination_refused"],
@@ -1509,6 +1525,10 @@ class SessionCheckRequest(Model):
     method: str
     """
     The HTTP method of the call you plan.
+    """
+    service_id: Annotated[str | None, Field(alias="serviceId")] = None
+    """
+    The service the call would name with its x-onecli-service-id header. Where more than one of your services could serve the call, the check uses this one. Leave it out for a call that names none.
     """
     url: str
     """
@@ -1681,13 +1701,17 @@ class StartedAgentSession(Model):
     """
     Where the agent runs: a short lowercase label. It never decides access. null: not known.
     """
+    request_count: Annotated[int, Field(alias="requestCount")]
+    """
+    How many requests the session has sent through the gateway since it started, whatever was decided: allowed, blocked, held for approval or rate limited.
+    """
     runtime: str | None
     """
     What the agent runs on, for example docker or macos. A label. null: not known.
     """
     service_count: Annotated[int, Field(alias="serviceCount")]
     """
-    How many services and sources the session may use.
+    How many services and sources the session may use: the length of services.
     """
     services: list[AgentSessionService]
     """

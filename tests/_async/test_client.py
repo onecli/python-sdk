@@ -1154,6 +1154,26 @@ class TestTheSessionsOwnPart:
         assert unknown == SessionCheckUnknown(decision="unknown", reason="OneCLI returned 503")
         assert len(calls) == 2
 
+    async def test_check_sends_service_id_only_when_given(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = record(monkeypatch, in_order(json_answer(200, {"decision": "allowed"})))
+        await session().check("GET", "https://api.example.com/x", service_id="svc_1")
+        assert calls[0].body == {
+            "method": "GET",
+            "url": "https://api.example.com/x",
+            "serviceId": "svc_1",
+        }
+
+    @pytest.mark.parametrize("service_id", ["", "s" * 65])
+    async def test_check_refuses_a_bad_service_id_before_any_call(
+        self, monkeypatch: pytest.MonkeyPatch, service_id: str
+    ) -> None:
+        calls = record(monkeypatch)
+        with pytest.raises(OneCLIError, match=r"^check: serviceId "):
+            await session().check("GET", "https://a", service_id=service_id)
+        assert calls == []
+
     async def test_check_names_the_service_a_session_could_ask_for(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
