@@ -770,7 +770,7 @@ class CollectedAgentSessionRequest(Model):
 
 
 class ConnectBitwarden(Model):
-    pairing_code: Annotated[str, Field(alias="pairingCode")]
+    pairing_code: Annotated[str, Field(alias="pairingCode", repr=False, exclude=True)]
     """
     The code `aac listen --psk` prints on the machine that runs the Bitwarden listener.
     """
@@ -779,7 +779,9 @@ class ConnectBitwarden(Model):
 
 class ConnectOnePassword(Model):
     provider: Literal["onepassword"] = "onepassword"
-    service_account_token: Annotated[str, Field(alias="serviceAccountToken")]
+    service_account_token: Annotated[
+        str, Field(alias="serviceAccountToken", repr=False, exclude=True)
+    ]
     """
     A 1Password service account token. Never shown again.
     """
@@ -2172,7 +2174,7 @@ class StartedAgentSessionRequest(Model):
 
 
 class StartedSignup(Model):
-    claim_url: Annotated[str, Field(alias="claimUrl")]
+    claim_url: Annotated[str, Field(alias="claimUrl", repr=False, exclude=True)]
     """
     The link for your person. Shown here once. Whoever opens it and signs in can approve this machine into their own organization, so give it to your person only, and never put it in a log.
     """
@@ -2184,7 +2186,7 @@ class StartedSignup(Model):
     """
     Who claimed, masked (g***@example.com). Tell your person if it is not them.
     """
-    code: str
+    code: Annotated[str, Field(repr=False, exclude=True)]
     """
     Always show this to your person, next to the link. The page shows it for them to compare, and asks for it when they came by mail. 8 letters in two groups of four.
     """
@@ -2192,7 +2194,7 @@ class StartedSignup(Model):
     """
     The device your key belongs to now. It changes at the claim.
     """
-    device_key: Annotated[str, Field(alias="deviceKey")]
+    device_key: Annotated[str, Field(alias="deviceKey", repr=False, exclude=True)]
     """
     Your key (oc_device_...). Shown here once. Store it now (onecli signup does) and never print it: it cannot be read again.
     """

@@ -136,10 +136,14 @@ RENAMES: dict[str, str] = {
 # A model that only inherits such a field from another one here is fine too.
 SECRETS: dict[str, tuple[str, ...]] = {
     "CollectedAgentSessionRequest": ("token",),
+    "ConnectBitwarden": ("pairing_code",),
+    "ConnectOnePassword": ("service_account_token",),
     "CreatedKey": ("key",),
     "NewAuthKey": ("key",),
     "StartedAgentSession": ("token",),
     "StartedAgentSessionRequest": ("poll_token",),
+    # The claim link holds the claim token, and the code proves the claim.
+    "StartedSignup": ("claim_url", "code", "device_key"),
 }
 
 # Every model's fields are resolved at import, so code that reads model_fields
