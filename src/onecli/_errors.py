@@ -31,11 +31,19 @@ _SECRET_RE = re.compile(
 # scheme glued to another word (`see_postgres://`) or a very long one hides
 # its password too, and a long text is read once.
 _URL_USERINFO_RE = re.compile(rf"(://)[^{JS_SPACE_CLASS}/@]*@")
+# The secrets vaults.connect_source sends, the same as in node-sdk: a
+# 1Password service account token (`ops_` and base64url) and a Bitwarden
+# pairing code (the key and the fingerprint, 64 hex characters each, joined by
+# `_`). A server that echoes one in a message must not put it in an error.
+_SOURCE_SECRET_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:ops_[A-Za-z0-9_\-+/=.]{8,}|[0-9a-fA-F]{64}_[0-9a-fA-F]{64})(?![A-Za-z0-9])"
+)
 
 
 def redact(text: str) -> str:
-    """Replace every token and every user:password in a URL with ``[redacted]``."""
-    return _SECRET_RE.sub("[redacted]", _URL_USERINFO_RE.sub(r"\1[redacted]@", text))
+    """Replace every token, key and password manager secret, and every user:password in a URL."""
+    text = _URL_USERINFO_RE.sub(r"\1[redacted]@", text)
+    return _SECRET_RE.sub("[redacted]", _SOURCE_SECRET_RE.sub("[redacted]", text))
 
 
 class OneCLIError(Exception):

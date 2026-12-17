@@ -610,6 +610,34 @@ class TestTheOwnerPart:
         assert "made-up" not in str(caught.value)
         assert calls == []
 
+    @pytest.mark.parametrize(
+        ("provider", "field", "secret"),
+        [
+            (
+                "onepassword",
+                "service_account_token",
+                "ops_" + "eyJzaWduSW5BZGRyZXNzIjoibXkuZXhhbXBsZSJ9" * 3,
+            ),
+            ("bitwarden", "pairing_code", "0123456789abcdef" * 4 + "_" + "fedcba9876543210" * 4),
+        ],
+    )
+    def test_a_secret_the_server_echoes_never_reaches_an_error(
+        self, monkeypatch: pytest.MonkeyPatch, provider: str, field: str, secret: str
+    ) -> None:
+        echo = f"refused {secret} here"
+        detail = {"field": field, "issue": "connection_rejected", "message": echo}
+        body = {"error": {"code": "validation_failed", "message": echo, "details": [detail]}}
+        record(monkeypatch, in_order(json_answer(422, body)))
+        connect = cast("Any", owner().vaults.connect_source)
+        with pytest.raises(OneCLIApiError) as caught:
+            connect("v1", provider=provider, **{field: secret})
+        error = caught.value
+        assert error.details[0].issue == "connection_rejected"
+        assert error.details[0].message == "refused [redacted] here"
+        printed = "".join(traceback.format_exception(error))
+        for text in (error.message, error.reason, str(error), repr(error), printed):
+            assert secret not in text
+
     def test_connect_and_check_are_not_sent_again_after_they_may_have_run(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
