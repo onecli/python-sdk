@@ -104,7 +104,7 @@ class AgentSessionDetails(Model):
     """
     service_count: Annotated[int, Field(alias="serviceCount")]
     """
-    How many services and sources the session may use: the length of services.
+    How many services the session may use: the length of services.
     """
     services: list[AgentSessionService]
     """
@@ -165,17 +165,17 @@ class AgentSessionSelfVault(Model):
 class AgentSessionService(Model):
     app: str | None
     """
-    The app or LLM provider, for example github or anthropic. For a source: its provider. null for a plain API key.
+    The app or LLM provider, for example github or anthropic. null for a plain API key.
     """
     id: str
-    kind: Annotated[Literal["app", "api_key", "llm_key", "source"], OpenEnum]
+    kind: Annotated[Literal["app", "api_key", "llm_key"], OpenEnum]
     """
-    app, api_key and llm_key: a service of the vault. source: a paired password manager.
+    app, api_key and llm_key: a service of the vault.
     """
     name: str
     shared: bool
     """
-    true: a service of the organization that is shared with this vault. It is not the vault's own, so it is not in GET /v2/vaults/{id}/services and has no page under the vault. false: the vault's own service, or a source.
+    true: a service of the organization that is shared with this vault. It is not the vault's own, so it is not in GET /v2/vaults/{id}/services and has no page under the vault. false: the vault's own service.
     """
 
 
@@ -269,7 +269,7 @@ class AgentSessionSummary(Model):
     """
     service_count: Annotated[int, Field(alias="serviceCount")]
     """
-    How many services and sources the session may use: the length of services.
+    How many services the session may use: the length of services.
     """
     services: list[AgentSessionService]
     """
@@ -324,9 +324,10 @@ class ApiKeyCreate(Model):
     """
     Only calls whose path matches, for example `/v1/*` (that path and everything under it). Left out: every path on the host.
     """
-    value: str
+    source: KeySourceWrite | None = None
+    value: str | None = None
     """
-    The key itself. Stored encrypted. No answer ever carries it back.
+    The key itself. Stored encrypted. No answer ever carries it back. Send this or source.
     """
 
 
@@ -474,11 +475,11 @@ class ApproveAgentSessionRequest(Model):
     """
     services: Literal["all"] | list[str]
     """
-    The services the session may use: their ids, or "all" for every service the vault has now, its own and the ones shared with it. "all" never takes a source, and a service added to the vault later is not in the session. An id that is not a live service of the vault: 404, and nothing is started.
+    The services the session may use: their ids, or "all" for every service the vault has now, its own and the ones shared with it. A service added to the vault later is not in the session. An id that is not a live service of the vault: 404, and nothing is started.
     """
-    source_ids: Annotated[list[str] | None, Field(alias="sourceIds")] = None
+    source_ids: Annotated[list[str] | None, Field(alias="sourceIds", deprecated=True)] = None
     """
-    The vault's paired password managers the session may read from, by id (GET /v2/vaults/{id}/sources). Unset: none.
+    Deprecated: password managers are no longer added to sessions. Point a key at an item instead. Unset or an empty list only: any id answers 422 with details[0].issue source_not_listable.
     """
     user_code: Annotated[str, Field(alias="userCode")]
     """
@@ -577,6 +578,137 @@ class ChangeAgentSession(Model):
     """
 
 
+class ChangeSignup(Model):
+    email: str | None = None
+    """
+    A new address gets the one mail. null: the claim is bound to no address.
+    """
+    services: list[str] | None = None
+    """
+    What you need your person to connect: app ids of the catalogue, or hosts. At most 20. A name that is neither comes back under unknownServices and never fails the call.
+    """
+
+
+class ChangedSignup(Model):
+    claimed_at: Annotated[str | None, Field(alias="claimedAt")]
+    """
+    ISO 8601.
+    """
+    claimed_by: Annotated[str | None, Field(alias="claimedBy")]
+    """
+    Who claimed, masked (g***@example.com). Tell your person if it is not them.
+    """
+    device: ChangedSignupDevice
+    """
+    The device your key belongs to now. It changes at the claim.
+    """
+    email: str | None
+    """
+    The address the claim is bound to, masked. null: any signed-in person may claim, and after the claim.
+    """
+    expires_at: Annotated[str | None, Field(alias="expiresAt")]
+    """
+    ISO 8601. While unclaimed: when the account is deleted. null once claimed.
+    """
+    id: str
+    mail: Annotated[Literal["sent", "not_sent", "none"], OpenEnum]
+    """
+    sent: OneCLI mailed your person a link, and the page behind it asks for the code, so always show the code. not_sent: no mail went out (this server sends none, a limit was reached, or the address takes none): hand the link over yourself. none: you gave no address.
+    """
+    manages: bool
+    """
+    true: your key may manage OneCLI as the person who claimed. false: it only starts agent sessions.
+    """
+    opened_at: Annotated[str | None, Field(alias="openedAt")]
+    """
+    ISO 8601. When the claim page was first opened. null: never.
+    """
+    organization_id: Annotated[str, Field(alias="organizationId")]
+    """
+    The organization your key works in now.
+    """
+    services: list[SignupService]
+    """
+    What you asked for, each asked or connected.
+    """
+    status: Annotated[Literal["unclaimed", "claimed"], OpenEnum]
+    """
+    unclaimed: no person has claimed it. Your key starts agent sessions that reach the Test key's host only. claimed: a person approved this machine into their organization, and your key works there.
+    """
+    unknown_services: Annotated[list[SignupUnknownService], Field(alias="unknownServices")]
+    """
+    The names that are no app of the catalogue and no host. They are not kept.
+    """
+    vault_id: Annotated[str, Field(alias="vaultId")]
+    """
+    The vault to start agent sessions on now. It changes at the claim: never keep it in a script.
+    """
+
+
+class ChangedSignupDevice(Model):
+    """
+    The device your key belongs to now. It changes at the claim.
+    """
+
+    id: str
+    name: str
+
+
+class CheckSourceBody(Model):
+    ref: str
+    """
+    The reference to check, for example op://vault/item/field.
+    """
+
+
+class ClaimSignup(Model):
+    """
+    Send exactly one of claimToken (you opened the agent's link) and code (you came by the mailed link).
+    """
+
+    claim_token: Annotated[str | None, Field(alias="claimToken")] = None
+    """
+    The token in the fragment of the link the agent handed over.
+    """
+    code: str | None = None
+    """
+    The code the agent showed, with or without its dash.
+    """
+    manage: bool
+    """
+    true: the agent's key may manage OneCLI as you, as a key from onecli login may. false, or a sign-up that asked for use only: it only starts agent sessions.
+    """
+    vault_id: Annotated[str, Field(alias="vaultId")]
+    """
+    The vault the agent starts on. One you can use.
+    """
+
+
+class ClaimedSignup(Model):
+    device: ClaimedSignupDevice
+    """
+    The device made for the agent's machine, listed as yours.
+    """
+    id: str
+    manages: bool
+    organization_id: Annotated[str, Field(alias="organizationId")]
+    services: list[SignupService]
+    """
+    What the agent asked for, each asked or connected.
+    """
+    status: Literal["claimed"] = "claimed"
+    vault_id: Annotated[str, Field(alias="vaultId")]
+
+
+class ClaimedSignupDevice(Model):
+    """
+    The device made for the agent's machine, listed as yours.
+    """
+
+    id: str
+    name: str
+
+
 class CollectedAgentSessionRequest(Model):
     created_at: Annotated[str, Field(alias="createdAt")]
     """
@@ -618,7 +750,7 @@ class CollectedAgentSessionRequest(Model):
     """
     service_count: Annotated[int, Field(alias="serviceCount")]
     """
-    How many services and sources the session may use: the length of services.
+    How many services the session may use: the length of services.
     """
     services: list[AgentSessionService]
     """
@@ -635,6 +767,26 @@ class CollectedAgentSessionRequest(Model):
     """
     vault: AgentSessionVault
     vault_id: Annotated[str, Field(alias="vaultId")]
+
+
+class ConnectBitwarden(Model):
+    pairing_code: Annotated[str, Field(alias="pairingCode")]
+    """
+    The code `aac listen --psk` prints on the machine that runs the Bitwarden listener.
+    """
+    provider: Literal["bitwarden"] = "bitwarden"
+
+
+class ConnectOnePassword(Model):
+    provider: Literal["onepassword"] = "onepassword"
+    service_account_token: Annotated[str, Field(alias="serviceAccountToken")]
+    """
+    A 1Password service account token. Never shown again.
+    """
+
+
+class ConnectSourceBody(RootModel[ConnectOnePassword | ConnectBitwarden]):
+    root: ConnectOnePassword | ConnectBitwarden
 
 
 class ConnectionTarget(Model):
@@ -702,7 +854,7 @@ class CreatedOrganization(Model):
 class Device(Model):
     agent_kind: Annotated[str | None, Field(alias="agentKind")]
     """
-    Which agent ran onecli login (claude, codex, ...), as the CLI said. A label only. null when signed out, or unknown.
+    Which agent ran onecli login or onecli signup (claude, codex, ...), as the CLI said. A label only. null when signed out, or unknown.
     """
     created_at: Annotated[str, Field(alias="createdAt")]
     """
@@ -896,6 +1048,39 @@ class CreatedKey(Key):
     """
 
 
+class KeySource(Model):
+    """
+    Where the key reads its value. null: a value kept here, or an app.
+    """
+
+    label: list[str] | None
+    """
+    The names it was picked by, for display, for example ["Engineering", "OpenAI", "credential"]. null: none kept.
+    """
+    provider: str
+    """
+    The password manager: onepassword or bitwarden.
+    """
+    ref: str
+    """
+    The item's reference, for example op://Engineering/OpenAI/credential or bw://<item id>/password. Never the value.
+    """
+
+
+class KeySourceWrite(Model):
+    """
+    Where the gateway reads the value instead of one kept here: an item in a password manager connected to this vault. Needs vault manage.
+
+    - `provider`: `onepassword` or `bitwarden`.
+    - `ref`: for onepassword `op://vault/item/field` or `op://vault/item/section/field`; for bitwarden `bw://<item id>/password` or `bw://<item id>/username`. `GET /v2/sources/{id}/entries` lists them.
+    - `label`: up to 4 names to show for it, for example the vault, item and field.
+    """
+
+    label: list[str] | None = None
+    provider: Annotated[Literal["onepassword", "bitwarden"], OpenEnum]
+    ref: str
+
+
 class LlmKeyCreate(Model):
     kind: Literal["llm_key"] = "llm_key"
     name: str | None = None
@@ -903,9 +1088,17 @@ class LlmKeyCreate(Model):
     Left out, the API names the key by its kind: "Anthropic API key" for an API key, "Claude account" or "ChatGPT account" for a subscription's credential, or "Anthropic API key 2" and so on when that name is taken. A name you send must be free.
     """
     provider: Annotated[Literal["anthropic", "openai"], OpenEnum]
-    value: str
+    source: KeySourceWrite | None = None
+    value: str | None = None
     """
-    The key itself. Stored encrypted. No answer ever carries it back.
+    The key itself. Stored encrypted. No answer ever carries it back. Send this or source.
+    """
+
+
+class LookUpSignup(Model):
+    claim_token: Annotated[str, Field(alias="claimToken")]
+    """
+    The token in the fragment of the link the agent handed over.
     """
 
 
@@ -1341,9 +1534,14 @@ class RenameDevice(Model):
 
 
 class ReplaceServiceValue(Model):
-    value: str
     """
-    The key's new value. Stored encrypted. No answer ever carries it back.
+    Exactly one of value (a value kept here) and source (an item the gateway reads from a password manager connected to the vault).
+    """
+
+    source: KeySourceWrite | None = None
+    value: str | None = None
+    """
+    The key's new value. Stored encrypted. No answer ever carries it back. Send this or source.
     """
 
 
@@ -1399,6 +1597,7 @@ class Service(Model):
     """
     ISO 8601. When the value was last set: made, given a new value, or refreshed by the gateway.
     """
+    source: KeySource | None
     state: Annotated[Literal["ready", "reauth_required", "disconnected"], OpenEnum]
     """
     ready, reauth_required (the app must be signed in again) or disconnected.
@@ -1475,9 +1674,9 @@ class ServiceVersion(Model):
     """
     current: bool
     hosts: list[str]
-    source: Annotated[Literal["inline", "onepassword"], OpenEnum]
+    source: Annotated[Literal["inline", "onepassword", "bitwarden"], OpenEnum]
     """
-    inline: a value kept here. onepassword: a 1Password reference, read when used.
+    inline: a value kept here. Otherwise the password manager whose item it read, when used.
     """
     version: int
 
@@ -1576,7 +1775,150 @@ class SessionGateway(Model):
     """
 
 
+class Signup(Model):
+    claimed_at: Annotated[str | None, Field(alias="claimedAt")]
+    """
+    ISO 8601.
+    """
+    claimed_by: Annotated[str | None, Field(alias="claimedBy")]
+    """
+    Who claimed, masked (g***@example.com). Tell your person if it is not them.
+    """
+    device: SignupDevice
+    """
+    The device your key belongs to now. It changes at the claim.
+    """
+    email: str | None
+    """
+    The address the claim is bound to, masked. null: any signed-in person may claim, and after the claim.
+    """
+    expires_at: Annotated[str | None, Field(alias="expiresAt")]
+    """
+    ISO 8601. While unclaimed: when the account is deleted. null once claimed.
+    """
+    id: str
+    manages: bool
+    """
+    true: your key may manage OneCLI as the person who claimed. false: it only starts agent sessions.
+    """
+    opened_at: Annotated[str | None, Field(alias="openedAt")]
+    """
+    ISO 8601. When the claim page was first opened. null: never.
+    """
+    organization_id: Annotated[str, Field(alias="organizationId")]
+    """
+    The organization your key works in now.
+    """
+    services: list[SignupService]
+    """
+    What you asked for, each asked or connected.
+    """
+    status: Annotated[Literal["unclaimed", "claimed"], OpenEnum]
+    """
+    unclaimed: no person has claimed it. Your key starts agent sessions that reach the Test key's host only. claimed: a person approved this machine into their organization, and your key works there.
+    """
+    vault_id: Annotated[str, Field(alias="vaultId")]
+    """
+    The vault to start agent sessions on now. It changes at the claim: never keep it in a script.
+    """
+
+
+class SignupAskedService(Model):
+    kind: Annotated[Literal["app", "host"], OpenEnum]
+    """
+    app: an app of the catalogue. host: a bare host, to be shown as that host.
+    """
+    name: str
+    """
+    The app id of the catalogue, or the host.
+    """
+
+
+class SignupClaim(Model):
+    claimed_at: Annotated[str | None, Field(alias="claimedAt")]
+    """
+    ISO 8601.
+    """
+    claimed_by: Annotated[str | None, Field(alias="claimedBy")]
+    """
+    Who claimed, masked. null: not claimed.
+    """
+    code: str
+    """
+    The code to compare with the one the agent printed. 8 letters in two groups of four.
+    """
+    created_at: Annotated[str, Field(alias="createdAt")]
+    """
+    ISO 8601.
+    """
+    email: str | None
+    """
+    The address the claim is bound to, masked. null: any signed-in person may claim.
+    """
+    expires_at: Annotated[str | None, Field(alias="expiresAt")]
+    """
+    ISO 8601. When the link stops. null once claimed.
+    """
+    id: str
+    kind: str | None
+    """
+    Which agent it says it is, in its own words. null: it did not say.
+    """
+    name: str | None
+    """
+    What the agent calls its machine, in its own words: nothing checked it. null: it gave none.
+    """
+    services: list[SignupAskedService]
+    """
+    What the agent asked for.
+    """
+    status: Annotated[Literal["unclaimed", "claimed"], OpenEnum]
+    use_only: Annotated[bool, Field(alias="useOnly")]
+    """
+    true: the agent asked for a key that only uses.
+    """
+
+
+class SignupDevice(Model):
+    """
+    The device your key belongs to now. It changes at the claim.
+    """
+
+    id: str
+    name: str
+
+
+class SignupService(Model):
+    kind: Annotated[Literal["app", "host"], OpenEnum]
+    """
+    app: an app of the catalogue. host: a bare host, to be shown as that host.
+    """
+    name: str
+    """
+    The app id of the catalogue, or the host.
+    """
+    state: Annotated[Literal["asked", "connected"], OpenEnum]
+    """
+    connected: the vault this sign-up works in has it now. asked: not yet.
+    """
+
+
+class SignupUnknownService(Model):
+    closest: list[str]
+    """
+    Up to 3 app ids of the catalogue that are close to it.
+    """
+    name: str
+    """
+    The name as you gave it.
+    """
+
+
 class Source(Model):
+    capabilities: SourceCapabilities
+    """
+    How a person finds an item in it.
+    """
     created_at: Annotated[str, Field(alias="createdAt")]
     """
     ISO 8601.
@@ -1584,7 +1926,7 @@ class Source(Model):
     id: str
     last_connected_at: Annotated[str | None, Field(alias="lastConnectedAt")]
     """
-    ISO 8601. null: not recorded. Nothing records it today.
+    ISO 8601. null: not recorded.
     """
     name: str | None
     """
@@ -1592,15 +1934,67 @@ class Source(Model):
     """
     provider: str
     """
-    The password manager, for example bitwarden.
+    The password manager, for example onepassword.
     """
-    sessions_can_list: Annotated[bool, Field(alias="sessionsCanList")]
+    sessions_can_list: Annotated[bool, Field(alias="sessionsCanList", deprecated=True)]
     """
-    true: an agent session uses this source only when it lists it. false: it is used through keys that point at it, by every agent session that has the key, and a session cannot list it.
+    Deprecated, always false: password managers are no longer added to sessions. A key points at an item instead.
     """
     status: str
     """
-    The pairing's state, as the gateway wrote it. Today always "paired": unpairing removes the row.
+    The connection's state, as the gateway wrote it. Usually "paired": disconnecting removes the row.
+    """
+    used_by: Annotated[int, Field(alias="usedBy")]
+    """
+    How many keys of this vault read their value from this provider.
+    """
+
+
+class SourceCapabilities(Model):
+    """
+    How a person finds an item in it.
+    """
+
+    browse: bool
+    """
+    true: its entries can be listed level by level.
+    """
+    search: bool
+    """
+    true: an item is found by a website.
+    """
+
+
+class SourceCheck(Model):
+    found: Literal[True] = True
+
+
+class SourceDetails(Source):
+    live: SourceLive
+
+
+class SourceEntry(Model):
+    detail: str | None
+    """
+    More about it: an item's category, a field's type, or the username and site Bitwarden found.
+    """
+    id: str
+    """
+    Pass as ?parent= to list what is under it.
+    """
+    kind: Annotated[Literal["folder", "item", "field"], OpenEnum]
+    name: str
+    ref: str | None
+    """
+    For a field: the reference a key points at. null for a folder or an item.
+    """
+
+
+class SourceLive(Model):
+    connected: bool
+    problem: Annotated[Literal["unavailable", "listener_offline", "rejected"], OpenEnum] | None
+    """
+    Why it does not work now. unavailable: the password manager or the gateway cannot be reached. listener_offline: the paired listener is not running. rejected: the password manager refused the stored connection. null: no problem.
     """
 
 
@@ -1639,11 +2033,11 @@ class StartAgentSession(Model):
     """
     services: Literal["all"] | list[str]
     """
-    The services the session may use: their ids, or "all" for every service the vault has now, its own and the ones shared with it. "all" never takes a source, and a service added to the vault later is not in the session. An id that is not a live service of the vault: 404, and nothing is started.
+    The services the session may use: their ids, or "all" for every service the vault has now, its own and the ones shared with it. A service added to the vault later is not in the session. An id that is not a live service of the vault: 404, and nothing is started.
     """
-    source_ids: Annotated[list[str] | None, Field(alias="sourceIds")] = None
+    source_ids: Annotated[list[str] | None, Field(alias="sourceIds", deprecated=True)] = None
     """
-    The vault's paired password managers the session may read from, by id (GET /v2/vaults/{id}/sources). Unset: none.
+    Deprecated: password managers are no longer added to sessions. Point a key at an item instead. Unset or an empty list only: any id answers 422 with details[0].issue source_not_listable.
     """
     vault_id: Annotated[str | None, Field(alias="vaultId")] = None
     """
@@ -1667,6 +2061,29 @@ class StartAgentSessionRequest(Model):
     runtime: str | None = None
     """
     What you run on, for example docker or macos. A label your person sees.
+    """
+
+
+class StartSignup(Model):
+    email: str | None = None
+    """
+    Your person's address, only if they gave it to you. Then only a sign-in with this address can claim, and OneCLI sends it one mail. Never guess it.
+    """
+    kind: str | None = None
+    """
+    Which agent you are: a short lowercase label such as claude, codex or cursor. It never decides access.
+    """
+    name: str | None = None
+    """
+    What this machine is called, 1 to 64 characters, with no control or invisible characters. Your person sees it as your own words. Unset: the server picks one.
+    """
+    services: list[str] | None = None
+    """
+    What you need your person to connect: app ids of the catalogue, or hosts. At most 20. A name that is neither comes back under unknownServices and never fails the call.
+    """
+    use_only: Annotated[bool | None, Field(alias="useOnly")] = None
+    """
+    true: after the claim your key still only starts agent sessions. Unset or false: your person may let it manage OneCLI as them, which is their choice on the claim page.
     """
 
 
@@ -1711,7 +2128,7 @@ class StartedAgentSession(Model):
     """
     service_count: Annotated[int, Field(alias="serviceCount")]
     """
-    How many services and sources the session may use: the length of services.
+    How many services the session may use: the length of services.
     """
     services: list[AgentSessionService]
     """
@@ -1752,6 +2169,83 @@ class StartedAgentSessionRequest(Model):
     """
     Where your person signs in. The link carries the code, so the page shows it for your person to compare with userCode as you printed it. Show both: a person who was sent a link by somebody else then sees a code that is not on their own screen.
     """
+
+
+class StartedSignup(Model):
+    claim_url: Annotated[str, Field(alias="claimUrl")]
+    """
+    The link for your person. Shown here once. Whoever opens it and signs in can approve this machine into their own organization, so give it to your person only, and never put it in a log.
+    """
+    claimed_at: Annotated[str | None, Field(alias="claimedAt")]
+    """
+    ISO 8601.
+    """
+    claimed_by: Annotated[str | None, Field(alias="claimedBy")]
+    """
+    Who claimed, masked (g***@example.com). Tell your person if it is not them.
+    """
+    code: str
+    """
+    Always show this to your person, next to the link. The page shows it for them to compare, and asks for it when they came by mail. 8 letters in two groups of four.
+    """
+    device: StartedSignupDevice
+    """
+    The device your key belongs to now. It changes at the claim.
+    """
+    device_key: Annotated[str, Field(alias="deviceKey")]
+    """
+    Your key (oc_device_...). Shown here once. Store it now (onecli signup does) and never print it: it cannot be read again.
+    """
+    email: str | None
+    """
+    The address the claim is bound to, masked. null: any signed-in person may claim, and after the claim.
+    """
+    expires_at: Annotated[str | None, Field(alias="expiresAt")]
+    """
+    ISO 8601. While unclaimed: when the account is deleted. null once claimed.
+    """
+    id: str
+    mail: Annotated[Literal["sent", "not_sent", "none"], OpenEnum]
+    """
+    sent: OneCLI mailed your person a link, and the page behind it asks for the code, so always show the code. not_sent: no mail went out (this server sends none, a limit was reached, or the address takes none): hand the link over yourself. none: you gave no address.
+    """
+    manages: bool
+    """
+    true: your key may manage OneCLI as the person who claimed. false: it only starts agent sessions.
+    """
+    opened_at: Annotated[str | None, Field(alias="openedAt")]
+    """
+    ISO 8601. When the claim page was first opened. null: never.
+    """
+    organization_id: Annotated[str, Field(alias="organizationId")]
+    """
+    The organization your key works in now.
+    """
+    services: list[SignupService]
+    """
+    What you asked for, each asked or connected.
+    """
+    status: Annotated[Literal["unclaimed", "claimed"], OpenEnum]
+    """
+    unclaimed: no person has claimed it. Your key starts agent sessions that reach the Test key's host only. claimed: a person approved this machine into their organization, and your key works there.
+    """
+    unknown_services: Annotated[list[SignupUnknownService], Field(alias="unknownServices")]
+    """
+    The names that are no app of the catalogue and no host. They are not kept.
+    """
+    vault_id: Annotated[str, Field(alias="vaultId")]
+    """
+    The vault to start agent sessions on now. It changes at the claim: never keep it in a script.
+    """
+
+
+class StartedSignupDevice(Model):
+    """
+    The device your key belongs to now. It changes at the claim.
+    """
+
+    id: str
+    name: str
 
 
 class ToolPermission(Model):
@@ -1932,6 +2426,28 @@ class VaultName(Model):
     name: str
 
 
+class VaultRequestedServices(Model):
+    services: list[VaultRequestedServicesService]
+    """
+    Newest first, each name once, at most 100. What the vault has by now is left out.
+    """
+
+
+class VaultRequestedServicesService(Model):
+    kind: Annotated[Literal["app", "host"], OpenEnum]
+    """
+    app: an app of the catalogue. host: a bare host, to be shown as that host.
+    """
+    name: str
+    """
+    The app id of the catalogue, or the host.
+    """
+    requested_at: Annotated[str, Field(alias="requestedAt")]
+    """
+    ISO 8601. When the agent's sign-up was claimed.
+    """
+
+
 class VaultRuleIdentity(Model):
     id: str
     """
@@ -1942,6 +2458,13 @@ class VaultRuleIdentity(Model):
 
 class VerifyAgentSessionRequest(Model):
     user_code: Annotated[str, Field(alias="userCode")]
+    """
+    The code the agent showed, with or without its dash.
+    """
+
+
+class VerifySignup(Model):
+    code: str
     """
     The code the agent showed, with or without its dash.
     """

@@ -29,6 +29,7 @@ from onecli import (
 from onecli.types import (
     AgentSessionDetails,
     ApprovalList,
+    KeySourceWrite,
     NetworkTarget,
     SessionCheck,
     SessionCheckUnknown,
@@ -561,6 +562,180 @@ class TestTheOwnerPart:
             "GET /v2/vaults/v1/sources?cursor=c2",
         ]
 
+    async def test_connect_source_sends_the_providers_own_secret(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        source = {"id": "src1", "provider": "onepassword", "name": None, "status": "paired"}
+        calls = record(monkeypatch, in_order(json_answer(201, source), json_answer(200, source)))
+        oc = owner()
+        made = await oc.vaults.connect_source(
+            "v1", provider="onepassword", service_account_token="ops-made-up"
+        )
+        assert made.id == "src1"
+        await oc.vaults.connect_source("v1", provider="bitwarden", pairing_code="a_b")
+        assert lines(calls) == ["POST /v2/vaults/v1/sources"] * 2
+        assert [call.body for call in calls] == [
+            {"provider": "onepassword", "serviceAccountToken": "ops-made-up"},
+            {"provider": "bitwarden", "pairingCode": "a_b"},
+        ]
+        # The server refuses an Idempotency-Key here.
+        assert all("idempotency-key" not in call.headers for call in calls)
+
+    @pytest.mark.parametrize(
+        "given",
+        [
+            {"provider": "onepassword"},
+            {"provider": "onepassword", "service_account_token": ""},
+            {"provider": "onepassword", "pairing_code": "code-made-up"},
+            {
+                "provider": "onepassword",
+                "service_account_token": "token-made-up",
+                "pairing_code": "code-made-up",
+            },
+            {"provider": "bitwarden", "service_account_token": "token-made-up"},
+            {
+                "provider": "bitwarden",
+                "pairing_code": "code-made-up",
+                "service_account_token": "token-made-up",
+            },
+        ],
+        ids=repr,
+    )
+    async def test_connect_source_takes_the_providers_secret_alone(
+        self, monkeypatch: pytest.MonkeyPatch, given: dict[str, str]
+    ) -> None:
+        calls = record(monkeypatch)
+        with pytest.raises(
+            OneCLIError, match=re.escape("vaults.connect_source with provider")
+        ) as caught:
+            await cast("Any", owner().vaults.connect_source)("v1", **given)
+        assert "made-up" not in str(caught.value)
+        assert calls == []
+
+    async def test_sources(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        details = {
+            "id": "src1",
+            "provider": "onepassword",
+            "capabilities": {"browse": True, "search": False},
+            "usedBy": 2,
+            "live": {"connected": False, "problem": "unavailable"},
+        }
+        entry = {
+            "id": "e1",
+            "kind": "field",
+            "name": "credential",
+            "detail": None,
+            "ref": "op://a/b/c",
+        }
+        answers = (
+            json_answer(200, details),
+            json_answer(200, {"data": [entry], "nextCursor": None}),
+            json_answer(200, {"data": [entry], "nextCursor": "c2"}),
+            json_answer(200, {"data": [], "nextCursor": None}),
+            json_answer(200, {"found": True}),
+            json_answer(204),
+        )
+        calls = record(monkeypatch, in_order(*answers))
+        oc = owner()
+        got = await oc.sources.get("src1")
+        assert got.live.problem == "unavailable"
+        assert got.used_by == 2
+        page = await oc.sources.entries("src1", parent="i1", search="open", limit=5, cursor="c")
+        assert [e.ref for e in page.data] == ["op://a/b/c"]
+        assert [e.id async for e in oc.sources.iterate_entries("src1", search="x")] == ["e1"]
+        assert (await oc.sources.check("src1", "op://a/b/c")).found is True
+        await oc.sources.disconnect("src1")
+        assert lines(calls) == [
+            "GET /v2/sources/src1",
+            "GET /v2/sources/src1/entries?parent=i1&search=open&limit=5&cursor=c",
+            "GET /v2/sources/src1/entries?search=x",
+            "GET /v2/sources/src1/entries?search=x&cursor=c2",
+            "POST /v2/sources/src1/checks",
+            "DELETE /v2/sources/src1",
+        ]
+        assert calls[4].body == {"ref": "op://a/b/c"}
+
+    async def test_a_failed_check_says_why_in_the_first_detail(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        detail = {"field": "ref", "issue": "not_found", "message": "No such item."}
+        body = {"error": {"code": "validation_failed", "message": "No.", "details": [detail]}}
+        record(monkeypatch, in_order(json_answer(422, body)))
+        with pytest.raises(OneCLIApiError) as caught:
+            await owner().sources.check("src1", "op://a/b/c")
+        assert caught.value.status_code == 422
+        assert caught.value.details[0].issue == "not_found"
+
+    async def test_a_key_reads_its_value_from_a_source(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        service = {"id": "i1", "kind": "llm_key", "name": "k", "source": None}
+        answers = (
+            json_answer(
+                201,
+                {
+                    **service,
+                    "source": {"provider": "onepassword", "ref": "op://a/b/c", "label": None},
+                },
+            ),
+            json_answer(201, service),
+            json_answer(200, {}),
+            json_answer(200, {"data": [], "nextCursor": None}),
+            json_answer(200, {"data": [service], "nextCursor": None}),
+        )
+        calls = record(monkeypatch, in_order(*answers))
+        oc = owner()
+        op = {"provider": "onepassword", "ref": "op://a/b/c"}
+        made = await oc.services.create("v1", kind="llm_key", provider="openai", source=op)
+        assert made.source is not None
+        assert made.source.ref == "op://a/b/c"
+        bw = KeySourceWrite(provider="bitwarden", ref="bw://x/password", label=["Mail"])
+        await oc.services.create(
+            "v1", kind="api_key", name="k", source=bw, host_pattern="api.example.com"
+        )
+        await oc.services.set_value("i1", source=op, if_match=2)
+        await oc.services.list("v1", source="bitwarden")
+        assert [s.id async for s in oc.services.iterate("v1", source="onepassword")] == ["i1"]
+        assert lines(calls) == [
+            "POST /v2/vaults/v1/services",
+            "POST /v2/vaults/v1/services",
+            "PUT /v2/services/i1/value",
+            "GET /v2/vaults/v1/services?source=bitwarden",
+            "GET /v2/vaults/v1/services?source=onepassword",
+        ]
+        assert [call.body for call in calls[:3]] == [
+            {"kind": "llm_key", "provider": "openai", "source": op},
+            {
+                "kind": "api_key",
+                "name": "k",
+                "source": {"provider": "bitwarden", "ref": "bw://x/password", "label": ["Mail"]},
+                "hostPattern": "api.example.com",
+            },
+            {"source": op},
+        ]
+
+    @pytest.mark.parametrize("both", [True, False], ids=["both", "neither"])
+    async def test_a_key_takes_a_value_or_a_source(
+        self, monkeypatch: pytest.MonkeyPatch, both: bool
+    ) -> None:
+        calls = record(monkeypatch)
+        given: dict[str, object] = (
+            {"value": "v", "source": {"provider": "onepassword", "ref": "op://a/b/c"}}
+            if both
+            else {}
+        )
+        create = cast("Any", owner().services.create)
+        set_value = cast("Any", owner().services.set_value)
+        with pytest.raises(
+            OneCLIError, match=re.escape("services.create needs a value or a source")
+        ):
+            await create("v1", kind="llm_key", provider="openai", **given)
+        with pytest.raises(
+            OneCLIError, match=re.escape("services.set_value needs a value or a source")
+        ):
+            await set_value("i1", if_match=1, **given)
+        assert calls == []
+
     async def test_agent_sessions_create_sends_the_vault_the_services_and_an_iso_end(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -596,7 +771,6 @@ class TestTheOwnerPart:
         await create(
             vault_name="Prod",
             services="all",
-            source_ids=("src1",),
             name="nightly",
             kind="claude",
             provider="e2b",
@@ -611,7 +785,6 @@ class TestTheOwnerPart:
             {
                 "vaultName": "Prod",
                 "services": "all",
-                "sourceIds": ["src1"],
                 "name": "nightly",
                 "kind": "claude",
                 "provider": "e2b",

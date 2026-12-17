@@ -27,6 +27,7 @@ from onecli._async._resources import (
     AsyncOrgRules,
     AsyncServiceReads,
     AsyncServices,
+    AsyncSources,
     AsyncVaultReads,
     AsyncVaults,
 )
@@ -45,6 +46,7 @@ from onecli._sync._resources import (
     OrgRules,
     ServiceReads,
     Services,
+    Sources,
     VaultReads,
     Vaults,
 )
@@ -88,6 +90,7 @@ __all__ = [
     "AsyncSandboxSession",
     "AsyncServiceReads",
     "AsyncServices",
+    "AsyncSources",
     "AsyncVaultReads",
     "AsyncVaults",
     "AuthKeys",
@@ -108,6 +111,7 @@ __all__ = [
     "SandboxSession",
     "ServiceReads",
     "Services",
+    "Sources",
     "VaultReads",
     "Vaults",
     "__version__",

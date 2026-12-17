@@ -33,6 +33,7 @@ from onecli.types import (
     AuthKey,
     InjectionConfig,
     Key,
+    KeySourceWrite,
     LlmProvider,
     Machine,
     NewAuthKey,
@@ -50,6 +51,9 @@ from onecli.types import (
     ServiceVersion,
     ServiceVersionRestored,
     Source,
+    SourceCheck,
+    SourceDetails,
+    SourceEntry,
     StartedAgentSession,
     ToolPermissionWrite,
     Usage,
@@ -73,6 +77,7 @@ __all__ = [
     "OrgRules",
     "ServiceReads",
     "Services",
+    "Sources",
     "VaultReads",
     "Vaults",
     "paginate",
@@ -99,6 +104,8 @@ _START_LOST: Final = (
 )
 # The owner part's rule for the vault of a start.
 _NEEDS_ONE_VAULT: Final = "agent_sessions.create needs a vault_id or a vault_name, and not both."
+# A key's value is kept here or read from a password manager, never both.
+_NEEDS_ONE_VALUE: Final = "{call} needs a value or a source, and not both."
 # The identity part's rule for a vault that was given and names nothing.
 _EMPTY_VAULT: Final = (
     "agent_sessions.create: a vault_id or a vault_name that is given must be text "
@@ -281,11 +288,11 @@ class VaultReads:
         timeout: float | None = None,
         max_retries: int | None = None,
     ) -> Page[Source]:
-        """One page of the password managers paired with a vault.
+        """One page of the password managers connected to a vault.
 
-        Their ids are what ``agent_sessions.create`` takes as ``source_ids``.
-        ``sessions_can_list`` says whether a session can list the source in
-        ``source_ids``.
+        Never a token or a pairing code. ``capabilities`` says how an item is
+        found in each (``sources.entries``), and ``used_by`` how many keys of
+        the vault read their value from it.
         """
         data = self._http.json(
             "GET",
@@ -299,7 +306,7 @@ class VaultReads:
     def iterate_sources(
         self, vault_id: str, *, timeout: float | None = None, max_retries: int | None = None
     ) -> Iterator[Source]:
-        """Every password manager paired with a vault, page by page."""
+        """Every password manager connected to a vault, page by page."""
 
         def load(cursor: str | None) -> Page[Source]:
             return self.sources(vault_id, cursor=cursor, timeout=timeout, max_retries=max_retries)
@@ -362,6 +369,67 @@ class Vaults(VaultReads):
             "DELETE", f"/v2/vaults/{seg(vault_id)}", timeout=timeout, max_retries=max_retries
         )
 
+    @overload
+    def connect_source(
+        self,
+        vault_id: str,
+        *,
+        provider: Literal["onepassword"],
+        service_account_token: str,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> Source: ...
+
+    @overload
+    def connect_source(
+        self,
+        vault_id: str,
+        *,
+        provider: Literal["bitwarden"],
+        pairing_code: str,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> Source: ...
+
+    def connect_source(
+        self,
+        vault_id: str,
+        *,
+        provider: Literal["onepassword", "bitwarden"],
+        service_account_token: str | None = None,
+        pairing_code: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> Source:
+        """Connect a password manager to a vault, so its keys can read items from it.
+
+        1Password takes a ``service_account_token``, Bitwarden the
+        ``pairing_code`` that ``aac listen --psk`` prints. A vault has one
+        connection of each provider: connecting again replaces it. Needs
+        vault manage. No answer ever holds the token or the code. It is not
+        tried again after it may have run: the server refuses an
+        Idempotency-Key here.
+        """
+        # As in services.create: the secret is held where no repr shows it,
+        # and its plain names are dropped before anything can raise.
+        given = service_account_token if provider == "onepassword" else pairing_code
+        other = (pairing_code if provider == "onepassword" else service_account_token) is not None
+        held = Secret("" if given is None else given)
+        del service_account_token, pairing_code, given
+        if not held or other:
+            needed = "service_account_token" if provider == "onepassword" else "pairing_code"
+            msg = f'vaults.connect_source with provider "{provider}" takes {needed} alone.'
+            raise OneCLIError(msg)
+        field = "serviceAccountToken" if provider == "onepassword" else "pairingCode"
+        data = self._http.json(
+            "POST",
+            f"/v2/vaults/{seg(vault_id)}/sources",
+            body=HiddenBody({"provider": provider, field: held.reveal()}),
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return decode(Source, data)
+
 
 class ServiceReads:
     """The list of a vault's services. An identity may call these."""
@@ -374,6 +442,7 @@ class ServiceReads:
         vault_id: str,
         *,
         deleted: bool | None = None,
+        source: str | None = None,
         limit: int | None = None,
         cursor: str | None = None,
         timeout: float | None = None,
@@ -383,12 +452,15 @@ class ServiceReads:
 
         Never a value. Their ids are what ``agent_sessions.create`` takes.
         ``deleted=True`` lists deleted services (restorable for 30 days) instead of
-        live ones. With ``deleted=True`` an identity gets 403.
+        live ones. With ``deleted=True`` an identity gets 403. ``source`` lists
+        only the keys that read their value from this password manager, by its
+        provider (``onepassword`` or ``bitwarden``). It is not taken together
+        with ``deleted=True``.
         """
         data = self._http.json(
             "GET",
             f"/v2/vaults/{seg(vault_id)}/services",
-            query={"deleted": deleted, "limit": limit, "cursor": cursor},
+            query={"deleted": deleted, "source": source, "limit": limit, "cursor": cursor},
             timeout=timeout,
             max_retries=max_retries,
         )
@@ -399,6 +471,7 @@ class ServiceReads:
         vault_id: str,
         *,
         deleted: bool | None = None,
+        source: str | None = None,
         limit: int | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
@@ -409,6 +482,7 @@ class ServiceReads:
             return self.list(
                 vault_id,
                 deleted=deleted,
+                source=source,
                 limit=limit,
                 cursor=cursor,
                 timeout=timeout,
@@ -429,6 +503,7 @@ class Services(ServiceReads):
         kind: Literal["api_key"],
         name: str,
         value: str,
+        source: None = None,
         host_pattern: str,
         path_pattern: str | None = None,
         injection_config: InjectionConfig | Mapping[str, object] | None = None,
@@ -445,6 +520,39 @@ class Services(ServiceReads):
         kind: Literal["llm_key"],
         provider: LlmProvider,
         value: str,
+        source: None = None,
+        name: str | None = None,
+        idempotency_key: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> Service: ...
+
+    @overload
+    def create(
+        self,
+        vault_id: str,
+        *,
+        kind: Literal["api_key"],
+        name: str,
+        source: KeySourceWrite | Mapping[str, object],
+        value: None = None,
+        host_pattern: str,
+        path_pattern: str | None = None,
+        injection_config: InjectionConfig | Mapping[str, object] | None = None,
+        idempotency_key: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> Service: ...
+
+    @overload
+    def create(
+        self,
+        vault_id: str,
+        *,
+        kind: Literal["llm_key"],
+        provider: LlmProvider,
+        source: KeySourceWrite | Mapping[str, object],
+        value: None = None,
         name: str | None = None,
         idempotency_key: str | None = None,
         timeout: float | None = None,
@@ -456,7 +564,8 @@ class Services(ServiceReads):
         vault_id: str,
         *,
         kind: Literal["api_key", "llm_key"],
-        value: str,
+        value: str | None = None,
+        source: KeySourceWrite | Mapping[str, object] | None = None,
         name: str | None = None,
         host_pattern: str | None = None,
         path_pattern: str | None = None,
@@ -468,22 +577,30 @@ class Services(ServiceReads):
     ) -> Service:
         """Add an API key or an LLM key to a vault. Apps are connected in their own flow.
 
-        An API key needs ``name``, ``value`` and ``host_pattern``; an LLM key
-        needs ``provider`` and ``value``. ``injection_config`` takes a model or
-        a mapping with Python or API names. Safe to try again: the SDK sends an
+        An API key needs ``name``, ``host_pattern`` and its value; an LLM key
+        needs ``provider`` and its value. The value is exactly one of
+        ``value`` (kept here, encrypted) or ``source``: an item the gateway
+        reads from a password manager connected to the vault, as a
+        ``KeySourceWrite`` or a mapping (``provider``, ``ref``, and an optional
+        ``label``). ``sources.entries`` lists the refs, and a key with a
+        source needs vault manage. ``injection_config`` takes a model or a
+        mapping with Python or API names. Safe to try again: the SDK sends an
         Idempotency-Key (see ``vaults.create``).
         """
         # The value is a secret of yours. It goes into a holder that no repr
         # shows and its plain name is dropped, before anything else that can
         # raise: a traceback can show a frame's values.
-        held = Secret(value)
+        held = None if value is None else Secret(value)
         del value
+        if (held is None) == (source is None):
+            raise OneCLIError(_NEEDS_ONE_VALUE.format(call="services.create"))
         config = None if injection_config is None else to_wire(injection_config, InjectionConfig)
         body = HiddenBody(
             _body(
                 kind=kind,
                 name=name,
-                value=held.reveal(),
+                value=None if held is None else held.reveal(),
+                source=None if source is None else to_wire(source, KeySourceWrite),
                 hostPattern=host_pattern,
                 pathPattern=path_pattern,
                 injectionConfig=config,
@@ -541,16 +658,29 @@ class Services(ServiceReads):
     def set_value(
         self,
         service_id: str,
-        value: str,
+        value: str | None = None,
         *,
+        source: KeySourceWrite | Mapping[str, object] | None = None,
         if_match: int,
         timeout: float | None = None,
         max_retries: int | None = None,
     ) -> ServiceDetails:
-        """Give a key a new value. ``if_match`` is required: the version you read."""
+        """Give a key a new value: exactly one of ``value`` or ``source``.
+
+        ``source`` points the key at an item in a password manager connected
+        to the vault (see ``create``), and needs vault manage. Either way it
+        makes a new version. ``if_match`` is required: the version you read.
+        """
         # As in `create`: the value is not kept under a plain name in this frame.
-        body = HiddenBody({"value": value})
+        held = None if value is None else Secret(value)
         del value
+        if (held is None) == (source is None):
+            raise OneCLIError(_NEEDS_ONE_VALUE.format(call="services.set_value"))
+        body = HiddenBody(
+            {"value": held.reveal()}
+            if held is not None
+            else {"source": to_wire(source, KeySourceWrite)}
+        )
         data = self._http.json(
             "PUT",
             f"/v2/services/{seg(service_id)}/value",
@@ -671,6 +801,113 @@ class Services(ServiceReads):
         return decode(ServicePermissions, data)
 
 
+class Sources:
+    """The password managers connected to vaults, by the id ``vaults.sources`` gives.
+
+    Each call needs vault manage, except ``get``, which needs vault use.
+    ``vaults.connect_source`` connects one. No answer ever holds a value, a
+    token or a pairing code.
+    """
+
+    def __init__(self, http: Http) -> None:
+        self._http = http
+
+    def get(
+        self, source_id: str, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> SourceDetails:
+        """One source, with ``live``: whether it works now, and why not."""
+        data = self._http.json(
+            "GET", f"/v2/sources/{seg(source_id)}", timeout=timeout, max_retries=max_retries
+        )
+        return decode(SourceDetails, data)
+
+    def disconnect(
+        self, source_id: str, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> None:
+        """Disconnect a password manager from its vault."""
+        self._http.json(
+            "DELETE", f"/v2/sources/{seg(source_id)}", timeout=timeout, max_retries=max_retries
+        )
+
+    def entries(
+        self,
+        source_id: str,
+        *,
+        parent: str | None = None,
+        search: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> Page[SourceEntry]:
+        """One page of what a password manager holds: folders, items and their fields.
+
+        ``parent`` is an entry's ``id`` from an earlier page: list what is
+        under it (unset: the top). ``search`` keeps the names that contain it,
+        any case, where the source's ``capabilities.browse`` is true. Where
+        only ``capabilities.search`` is true it is required: the website to
+        find items for. A field's ``ref`` is what a key's source takes. Never
+        a value.
+        """
+        data = self._http.json(
+            "GET",
+            f"/v2/sources/{seg(source_id)}/entries",
+            query={"parent": parent, "search": search, "limit": limit, "cursor": cursor},
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return decode(Page[SourceEntry], data)
+
+    def iterate_entries(
+        self,
+        source_id: str,
+        *,
+        parent: str | None = None,
+        search: str | None = None,
+        limit: int | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> Iterator[SourceEntry]:
+        """Every entry at one level of a password manager, page by page."""
+
+        def load(cursor: str | None) -> Page[SourceEntry]:
+            return self.entries(
+                source_id,
+                parent=parent,
+                search=search,
+                limit=limit,
+                cursor=cursor,
+                timeout=timeout,
+                max_retries=max_retries,
+            )
+
+        return paginate(load)
+
+    def check(
+        self,
+        source_id: str,
+        ref: str,
+        *,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> SourceCheck:
+        """Check that a ref names an item the gateway can read, without reading its value.
+
+        Answers ``found=True``. Anything else raises ``OneCLIApiError``, with
+        the reason in ``error.details[0].issue``: 422 ``not_found``,
+        ``not_header_safe`` or ``invalid_ref``, 409 ``not_connected``, 503
+        when the password manager cannot be reached, 429 when it is busy.
+        """
+        data = self._http.json(
+            "POST",
+            f"/v2/sources/{seg(source_id)}/checks",
+            body={"ref": ref},
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return decode(SourceCheck, data)
+
+
 class AgentSessions(Generic[_VaultOptionalT]):
     """Agent sessions: each is a token for chosen services of one vault, with an end date.
 
@@ -789,7 +1026,6 @@ class AgentSessions(Generic[_VaultOptionalT]):
         vault_id: str,
         vault_name: None = None,
         services: Literal["all"] | Sequence[str],
-        source_ids: Sequence[str] | None = None,
         name: str | None = None,
         kind: str | None = None,
         provider: str | None = None,
@@ -809,7 +1045,6 @@ class AgentSessions(Generic[_VaultOptionalT]):
         vault_name: str,
         vault_id: None = None,
         services: Literal["all"] | Sequence[str],
-        source_ids: Sequence[str] | None = None,
         name: str | None = None,
         kind: str | None = None,
         provider: str | None = None,
@@ -829,7 +1064,6 @@ class AgentSessions(Generic[_VaultOptionalT]):
         vault_id: None = None,
         vault_name: None = None,
         services: Literal["all"] | Sequence[str],
-        source_ids: Sequence[str] | None = None,
         name: str | None = None,
         kind: str | None = None,
         provider: str | None = None,
@@ -848,7 +1082,6 @@ class AgentSessions(Generic[_VaultOptionalT]):
         vault_id: str | None = None,
         vault_name: str | None = None,
         services: Literal["all"] | Sequence[str],
-        source_ids: Sequence[str] | None = None,
         name: str | None = None,
         kind: str | None = None,
         provider: str | None = None,
@@ -873,8 +1106,8 @@ class AgentSessions(Generic[_VaultOptionalT]):
         A device names one of its person's vaults.
         ``services`` is required: ``"all"`` for every service the vault has
         now, or the ids of the ones the session may use. Nothing is ever given
-        by default. ``source_ids`` adds password managers paired with the
-        vault (``vaults.sources`` lists them). ``name``, ``kind``,
+        by default. A key that reads its value from a password manager is
+        given like any other key. ``name``, ``kind``,
         ``provider`` and ``runtime`` are labels only. Another session on the
         vault may have the same name. A session is found by its id.
 
@@ -920,7 +1153,6 @@ class AgentSessions(Generic[_VaultOptionalT]):
             # Left out (a caller with no type checker), the body goes without
             # it and the server answers 422. Never a silent "all".
             services=_services(cast("object", services)),
-            sourceIds=None if source_ids is None else builtins.list(source_ids),
             name=name,
             kind=kind,
             provider=provider,
@@ -1053,11 +1285,7 @@ class AgentSessions(Generic[_VaultOptionalT]):
         timeout: float | None = None,
         max_retries: int | None = None,
     ) -> None:
-        """Add a service of its vault to a session. Adding it twice is fine.
-
-        ``service_id`` is a service's id, or a source's. A source whose
-        ``sessions_can_list`` is false answers 422.
-        """
+        """Add a service of its vault to a session. Adding it twice is fine."""
         self._http.json(
             "PUT",
             f"/v2/agent-sessions/{seg(session_id)}/services/{seg(service_id)}",
