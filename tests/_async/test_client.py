@@ -612,6 +612,18 @@ class TestTheOwnerPart:
         assert "made-up" not in str(caught.value)
         assert calls == []
 
+    async def test_connect_and_check_are_not_sent_again_after_they_may_have_run(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        down = json_answer(503, v2_error("unavailable", "Down."))
+        calls = record(monkeypatch, in_order(down, down))
+        oc = owner()
+        with pytest.raises(OneCLIApiError):
+            await oc.vaults.connect_source("v1", provider="bitwarden", pairing_code="a_b")
+        with pytest.raises(OneCLIApiError):
+            await oc.sources.check("src1", "op://a/b/c")
+        assert lines(calls) == ["POST /v2/vaults/v1/sources", "POST /v2/sources/src1/checks"]
+
     async def test_sources(self, monkeypatch: pytest.MonkeyPatch) -> None:
         details = {
             "id": "src1",
