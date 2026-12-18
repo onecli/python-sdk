@@ -41,7 +41,7 @@ _SOURCE_SECRET_RE = re.compile(
 
 
 def redact(text: str) -> str:
-    """Replace every token, key and password manager secret, and every user:password in a URL."""
+    """Replace every token, key and secret manager credential, and every user:password in a URL."""
     text = _URL_USERINFO_RE.sub(r"\1[redacted]@", text)
     return _SECRET_RE.sub("[redacted]", _SOURCE_SECRET_RE.sub("[redacted]", text))
 

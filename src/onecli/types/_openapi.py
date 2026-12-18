@@ -479,7 +479,7 @@ class ApproveAgentSessionRequest(Model):
     """
     source_ids: Annotated[list[str] | None, Field(alias="sourceIds", deprecated=True)] = None
     """
-    Deprecated: password managers are no longer added to sessions. Point a key at an item instead. Unset or an empty list only: any id answers 422 with details[0].issue source_not_listable.
+    Deprecated: secret managers are no longer added to sessions. Point a key at an item instead. Unset or an empty list only: any id answers 422 with details[0].issue source_not_listable.
     """
     user_code: Annotated[str, Field(alias="userCode")]
     """
@@ -1061,7 +1061,7 @@ class KeySource(Model):
     """
     provider: str
     """
-    The password manager: onepassword or bitwarden.
+    The secret manager: onepassword or bitwarden.
     """
     ref: str
     """
@@ -1071,11 +1071,11 @@ class KeySource(Model):
 
 class KeySourceWrite(Model):
     """
-    Where the gateway reads the value instead of one kept here: an item in a password manager connected to this vault. Needs vault manage.
+    Where the gateway reads the value instead of one kept here: an item in a secret manager connected to this vault. Needs vault manage.
 
     - `provider`: `onepassword` or `bitwarden`.
     - `ref`: for onepassword `op://vault/item/field` or `op://vault/item/section/field`; for bitwarden `bw://<item id>/password` or `bw://<item id>/username`. `GET /v2/sources/{id}/entries` lists them.
-    - `label`: up to 4 names to show for it, for example the vault, item and field.
+    - `label`: up to 4 names to show for it, for example the vault, item and field. Each is kept trimmed and cut to 200 characters (ending in …), and an empty one is left out.
     """
 
     label: list[str] | None = None
@@ -1537,7 +1537,7 @@ class RenameDevice(Model):
 
 class ReplaceServiceValue(Model):
     """
-    Exactly one of value (a value kept here) and source (an item the gateway reads from a password manager connected to the vault).
+    Exactly one of value (a value kept here) and source (an item the gateway reads from a secret manager connected to the vault).
     """
 
     source: KeySourceWrite | None = None
@@ -1678,7 +1678,7 @@ class ServiceVersion(Model):
     hosts: list[str]
     source: Annotated[Literal["inline", "onepassword", "bitwarden"], OpenEnum]
     """
-    inline: a value kept here. Otherwise the password manager whose item it read, when used.
+    inline: a value kept here. Otherwise the secret manager whose item it read, when used.
     """
     version: int
 
@@ -1932,15 +1932,15 @@ class Source(Model):
     """
     name: str | None
     """
-    The name the password manager gave, when it gave one.
+    The name the secret manager gave, when it gave one.
     """
     provider: str
     """
-    The password manager, for example onepassword.
+    The secret manager, for example onepassword.
     """
     sessions_can_list: Annotated[bool, Field(alias="sessionsCanList", deprecated=True)]
     """
-    Deprecated, always false: password managers are no longer added to sessions. A key points at an item instead.
+    Deprecated, always false: secret managers are no longer added to sessions. A key points at an item instead.
     """
     status: str
     """
@@ -1996,7 +1996,7 @@ class SourceLive(Model):
     connected: bool
     problem: Annotated[Literal["unavailable", "listener_offline", "rejected"], OpenEnum] | None
     """
-    Why it does not work now. unavailable: the password manager or the gateway cannot be reached. listener_offline: the paired listener is not running. rejected: the password manager refused the stored connection. null: no problem.
+    Why it does not work now. unavailable: the secret manager or the gateway cannot be reached. listener_offline: the paired listener is not running. rejected: the secret manager refused the stored connection. null: no problem.
     """
 
 
@@ -2039,7 +2039,7 @@ class StartAgentSession(Model):
     """
     source_ids: Annotated[list[str] | None, Field(alias="sourceIds", deprecated=True)] = None
     """
-    Deprecated: password managers are no longer added to sessions. Point a key at an item instead. Unset or an empty list only: any id answers 422 with details[0].issue source_not_listable.
+    Deprecated: secret managers are no longer added to sessions. Point a key at an item instead. Unset or an empty list only: any id answers 422 with details[0].issue source_not_listable.
     """
     vault_id: Annotated[str | None, Field(alias="vaultId")] = None
     """
