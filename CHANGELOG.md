@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/onecli/python-sdk/compare/v0.9.0...v0.9.1) (2026-12-18)
+
+
+### Documentation
+
+* call 1Password and Bitwarden secret managers ([#23](https://github.com/onecli/python-sdk/issues/23)) ([e07e281](https://github.com/onecli/python-sdk/commit/e07e2819992da5525ac614985a2da5f61f3c2a1e))
+
 ## [0.9.0](https://github.com/onecli/python-sdk/compare/v0.8.0...v0.9.0) (2026-12-18)
 
 
