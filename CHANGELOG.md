@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.9.0](https://github.com/onecli/python-sdk/compare/v0.8.0...v0.9.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* agent_sessions.create no longer takes source_ids. A key points at a password manager item instead.
+
+### Features
+
+* keys read from password managers, and sources are no longer given to sessions ([#21](https://github.com/onecli/python-sdk/issues/21)) ([b7f8d44](https://github.com/onecli/python-sdk/commit/b7f8d44edc11491e53d3b5f5479aef1974336741))
+
 ## [0.8.0](https://github.com/onecli/python-sdk/compare/v0.7.1...v0.8.0) (2026-12-16)
 
 
