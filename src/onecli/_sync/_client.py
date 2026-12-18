@@ -35,6 +35,7 @@ from onecli._sync._resources import (
     OrgRules,
     ServiceReads,
     Services,
+    Sources,
     VaultReads,
     Vaults,
     paginate,
@@ -389,8 +390,8 @@ class OneCLIIdentity(_AsyncPart):
 class OneCLI(_AsyncPart):
     """The owner part: made with a managing key.
 
-    It manages vaults, their services, machines and their auth keys, agent
-    sessions and approvals on ``/v2``.
+    It manages vaults, their services and password managers, machines and
+    their auth keys, agent sessions and approvals on ``/v2``.
     ``OneCLI.identity()`` makes the identity part, and
     ``OneCLI.agent_session()`` a session's own part. Close it with
     ``close()`` or ``with`` when done.
@@ -398,6 +399,7 @@ class OneCLI(_AsyncPart):
 
     vaults: Vaults
     services: Services
+    sources: Sources
     agent_sessions: AgentSessions
     approvals: Approvals
     keys: Keys
@@ -459,6 +461,7 @@ class OneCLI(_AsyncPart):
         )
         self.vaults = Vaults(self._http)
         self.services = Services(self._http)
+        self.sources = Sources(self._http)
         self.agent_sessions = AgentSessions(self._http)
         self.approvals = Approvals(self._http)
         self.keys = Keys(self._http)

@@ -124,6 +124,13 @@ class TestRedact:
         redact(text)
         assert time.perf_counter() - started < 5
 
+    def test_removes_a_1password_token_and_a_bitwarden_pairing_code(self) -> None:
+        assert redact("a ops_eyJhbGciOiJ9.x-y_z+w/v= b") == "a [redacted] b"
+        assert redact(f"a {'ab' * 32}_{'CD' * 32} b") == "a [redacted] b"
+        # The bare word and one hex hash alone are no secret.
+        kept = "the ops_ word and a sha256 " + "ab" * 32
+        assert redact(kept) == kept
+
     def test_removes_url_user_info_and_leaves_plain_words(self) -> None:
         assert redact("http://x:oc_agent_abcdefgh123@gw:1") == "http://[redacted]@gw:1"
         assert redact("the process_id oc_ is fine") == "the process_id oc_ is fine"

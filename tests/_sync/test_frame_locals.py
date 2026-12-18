@@ -47,7 +47,11 @@ POLL = "_".join(["oc", "poll", "framelocals0123456789"])
 AUTH_KEY = "_".join(["oc", "auth", "framelocals0123456789"])
 # A key of the caller's own, with no shape redact could know.
 VALUE = "-".join(["sk", "live", "framelocals0123456789"])
-SECRETS = (KEY, TOKEN, POLL, AUTH_KEY, VALUE)
+# A password manager's own secrets: a 1Password service account token and a
+# Bitwarden pairing code.
+OP_TOKEN = "_".join(["ops", "framelocals0123456789"])
+PAIRING = "_".join(["a1" * 32, "b2" * 32])
+SECRETS = (KEY, TOKEN, POLL, AUTH_KEY, VALUE, OP_TOKEN, PAIRING)
 
 BAD_GATEWAY = {"address": "not an address", "scheme": "ftp"}
 STARTED = {"id": "ses_1", "name": "box", "vaultId": "vlt_1", "token": TOKEN, "expiresAt": None}
@@ -157,6 +161,23 @@ class TestACallThatFails:
 
         assert shown(failure(create)) == []
         assert shown(failure(set_value)) == []
+
+    def test_that_connects_a_password_manager_shows_no_token_or_code(
+        self, monkeypatch: pytest.MonkeyPatch, answer: Answer
+    ) -> None:
+        record(monkeypatch, answer)
+        vaults = owner().vaults
+
+        def onepassword() -> object:
+            return vaults.connect_source(
+                "vlt_1", provider="onepassword", service_account_token=OP_TOKEN
+            )
+
+        def bitwarden() -> object:
+            return vaults.connect_source("vlt_1", provider="bitwarden", pairing_code=PAIRING)
+
+        assert shown(failure(onepassword)) == []
+        assert shown(failure(bitwarden)) == []
 
     def test_with_a_sessions_token_shows_no_token(
         self, monkeypatch: pytest.MonkeyPatch, answer: Answer

@@ -35,6 +35,7 @@ EXPORTS = [
     "AsyncSandboxSession",
     "AsyncServiceReads",
     "AsyncServices",
+    "AsyncSources",
     "AsyncVaultReads",
     "AsyncVaults",
     "CreatedAuthKey",
@@ -54,6 +55,7 @@ EXPORTS = [
     "SandboxSession",
     "ServiceReads",
     "Services",
+    "Sources",
     "VaultReads",
     "Vaults",
     "__version__",
@@ -75,7 +77,7 @@ def test_every_exported_name_is_there() -> None:
 
 def test_every_sync_class_has_its_async_twin_with_the_same_public_names() -> None:
     twins = [name for name in EXPORTS if f"Async{name}" in EXPORTS]
-    assert len(twins) == 17
+    assert len(twins) == 18
 
     def public(cls: object) -> list[str]:
         return sorted(name for name in dir(cls) if not name.startswith("_"))

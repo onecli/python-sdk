@@ -40,6 +40,8 @@ from onecli.types._openapi import (
     IdentitySelfKey,
     IdentitySelfOrganization,
     Key,
+    KeySource,
+    KeySourceWrite,
     LlmKeyCreate,
     Machine,
     MachineCreatedBy,
@@ -67,6 +69,10 @@ from onecli.types._openapi import (
     SessionCheckUnknown,
     SessionGateway,
     Source,
+    SourceCheck,
+    SourceDetails,
+    SourceEntry,
+    SourceLive,
     StartedAgentSession,
     ToolPermission,
     ToolPermissionWrite,
@@ -114,6 +120,8 @@ __all__ = [
     "IdentitySelfOrganization",
     "InjectionConfig",
     "Key",
+    "KeySource",
+    "KeySourceWrite",
     "LlmKeyCreate",
     "LlmProvider",
     "Machine",
@@ -153,6 +161,10 @@ __all__ = [
     "SessionCheckUnknown",
     "SessionGateway",
     "Source",
+    "SourceCheck",
+    "SourceDetails",
+    "SourceEntry",
+    "SourceLive",
     "StartedAgentSession",
     "ToolPermission",
     "ToolPermissionWrite",
@@ -218,8 +230,8 @@ or a machine that is paused. It works again by itself when the starter can.
 revoked, its machine was deleted, or its device was signed out. Only a
 ``live`` session can make a call.
 """
-AgentSessionServiceKind = Literal["app", "api_key", "llm_key", "source"]
-"""What a session lists: a service of its vault, or a source (a password manager)."""
+AgentSessionServiceKind = Literal["app", "api_key", "llm_key"]
+"""What a session lists: the services of its vault."""
 IdentityKind = Literal["machine", "device"]
 """``machine``: a machine identity, which belongs to one vault and reaches that
 vault. ``device``: a person's device, made by ``onecli login``, which reaches

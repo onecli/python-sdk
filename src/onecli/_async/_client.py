@@ -23,6 +23,7 @@ from onecli._async._resources import (
     AsyncOrgRules,
     AsyncServiceReads,
     AsyncServices,
+    AsyncSources,
     AsyncVaultReads,
     AsyncVaults,
     async_paginate,
@@ -392,8 +393,8 @@ class AsyncOneCLIIdentity(_AsyncPart):
 class AsyncOneCLI(_AsyncPart):
     """The owner part: made with a managing key.
 
-    It manages vaults, their services, machines and their auth keys, agent
-    sessions and approvals on ``/v2``.
+    It manages vaults, their services and password managers, machines and
+    their auth keys, agent sessions and approvals on ``/v2``.
     ``AsyncOneCLI.identity()`` makes the identity part, and
     ``AsyncOneCLI.agent_session()`` a session's own part. Close it with
     ``aclose()`` or ``async with`` when done.
@@ -401,6 +402,7 @@ class AsyncOneCLI(_AsyncPart):
 
     vaults: AsyncVaults
     services: AsyncServices
+    sources: AsyncSources
     agent_sessions: AsyncAgentSessions
     approvals: AsyncApprovals
     keys: AsyncKeys
@@ -462,6 +464,7 @@ class AsyncOneCLI(_AsyncPart):
         )
         self.vaults = AsyncVaults(self._http)
         self.services = AsyncServices(self._http)
+        self.sources = AsyncSources(self._http)
         self.agent_sessions = AsyncAgentSessions(self._http)
         self.approvals = AsyncApprovals(self._http)
         self.keys = AsyncKeys(self._http)

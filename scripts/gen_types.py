@@ -78,6 +78,11 @@ NAMES: dict[str, str] = {
     "ApiKeyCreate/properties/injectionConfig/anyOf/1": "QueryParamInjection",
     "ApiKeyCreate/properties/injectionConfig/anyOf/2": "PathTemplateInjection",
     "ApiKeyCreate/properties/injectionConfig/anyOf/3": "PathRegexInjection",
+    "ConnectSourceBody/oneOf/0": "ConnectOnePassword",
+    "ConnectSourceBody/oneOf/1": "ConnectBitwarden",
+    "ApiKeyCreate/properties/source": "KeySourceWrite",
+    "LlmKeyCreate/properties/source": "KeySourceWrite",
+    "ReplaceServiceValue/properties/source": "KeySourceWrite",
     "ServiceUpdate/anyOf/0": "ServiceRename",
     "ServiceUpdate/anyOf/1": "ServiceMove",
     "ServiceUpdate/anyOf/2": "ServicePlainHttp",
@@ -131,10 +136,14 @@ RENAMES: dict[str, str] = {
 # A model that only inherits such a field from another one here is fine too.
 SECRETS: dict[str, tuple[str, ...]] = {
     "CollectedAgentSessionRequest": ("token",),
+    "ConnectBitwarden": ("pairing_code",),
+    "ConnectOnePassword": ("service_account_token",),
     "CreatedKey": ("key",),
     "NewAuthKey": ("key",),
     "StartedAgentSession": ("token",),
     "StartedAgentSessionRequest": ("poll_token",),
+    # The claim link holds the claim token, and the code proves the claim.
+    "StartedSignup": ("claim_url", "code", "device_key"),
 }
 
 # Every model's fields are resolved at import, so code that reads model_fields

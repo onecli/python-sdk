@@ -158,7 +158,8 @@ With `AsyncOneCLI`: `async with await onecli.agent_sessions.create(...) as sessi
 
 - A list of service ids: the session may use those and nothing else. `onecli.services.list(vault.id)` gives the ids. An empty list starts a session with no service.
 - `"all"`: every service the vault has now. A service added to the vault later is not in the session.
-- `source_ids`: the vault's paired password managers the session may read from, by id (`onecli.vaults.sources(vault.id)`). `"all"` never takes one. Only a source whose `sessions_can_list` is true can be listed. One that is false is used through the keys that point at it, by every session that has the key, and listing it answers 422 with `source_not_listable` in `error.details[0].issue`.
+
+A session is never given a password manager. A key points at an item in one instead (see [Keys from a password manager](#keys-from-a-password-manager)), and a session that has the key gets the item's value. `source_ids` is gone from `agent_sessions.create`: the server answers 422 with `source_not_listable` for any source.
 
 Leaving `services` out is a type error, and at run time a `TypeError` before any call. The server refuses such a call too (422) and starts nothing. The SDK never reads a missing list as `"all"`.
 
@@ -382,17 +383,21 @@ Ids, and the one value a call is about (a key's new value, a version), come firs
 | `vaults.list(q=, limit=, cursor=)`, `vaults.iterate(q=)` | `GET /v2/vaults` |
 | `vaults.get(id)`, `vaults.create(name=)`, `vaults.rename(id, name=)`, `vaults.delete(id)` | `/v2/vaults/:id` |
 | `vaults.get_by_name(name)` (the one vault with exactly this name) | `GET /v2/vaults?q=` |
-| `vaults.sources(id, limit=, cursor=)`, `vaults.iterate_sources(id)` (paired password managers) | `GET /v2/vaults/:id/sources` |
-| `services.list(vault_id, deleted=)`, `services.iterate(vault_id)` | `GET /v2/vaults/:id/services` |
-| `services.create(vault_id, kind=, ...)` (an API key or an LLM key) | `POST /v2/vaults/:id/services` |
+| `vaults.sources(id, limit=, cursor=)`, `vaults.iterate_sources(id)` (connected password managers) | `GET /v2/vaults/:id/sources` |
+| `vaults.connect_source(id, provider="onepassword", service_account_token=)`, `vaults.connect_source(id, provider="bitwarden", pairing_code=)` | `POST /v2/vaults/:id/sources` |
+| `sources.get(id)` (with `live`: whether it works now), `sources.disconnect(id)` | `/v2/sources/:id` |
+| `sources.entries(id, parent=, search=, limit=, cursor=)`, `sources.iterate_entries(id, parent=, search=)` | `GET /v2/sources/:id/entries` |
+| `sources.check(id, ref)` | `POST /v2/sources/:id/checks` |
+| `services.list(vault_id, deleted=, source=)`, `services.iterate(vault_id)` (`source`: only the keys that read from this provider) | `GET /v2/vaults/:id/services` |
+| `services.create(vault_id, kind=, value= or source=, ...)` (an API key or an LLM key) | `POST /v2/vaults/:id/services` |
 | `services.get(id)`, `services.update(id, ..., if_match=)`, `services.delete(id, destroy=)`, `services.restore(id)` | `/v2/services/:id` |
-| `services.set_value(id, value, if_match=)` | `PUT /v2/services/:id/value` |
+| `services.set_value(id, value, if_match=)`, `services.set_value(id, source=, if_match=)` | `PUT /v2/services/:id/value` |
 | `services.versions(id)`, `services.restore_version(id, version)` | `/v2/services/:id/versions` |
 | `services.get_permissions(id)`, `services.set_permissions(id, service=, tools=)` | `/v2/services/:id/permissions` |
-| `agent_sessions.list(vault=, q=, service=, status=, identity=)`, `agent_sessions.iterate()` (`q`: the name contains it, `service`: only sessions that were given this service or source, `status`: `live` for the sessions that are not over, live or paused, or `ended`, `identity`: only the sessions this identity started) | `GET /v2/agent-sessions` |
-| `agent_sessions.create(vault_id= or vault_name=, services=, source_ids=, name=, runtime=, provider=, kind=, ttl_seconds= or expires_at= or no_expiry=, home=)` | `POST /v2/agent-sessions` |
+| `agent_sessions.list(vault=, q=, service=, status=, identity=)`, `agent_sessions.iterate()` (`q`: the name contains it, `service`: only sessions that were given this service, `status`: `live` for the sessions that are not over, live or paused, or `ended`, `identity`: only the sessions this identity started) | `GET /v2/agent-sessions` |
+| `agent_sessions.create(vault_id= or vault_name=, services=, name=, runtime=, provider=, kind=, ttl_seconds= or expires_at= or no_expiry=, home=)` | `POST /v2/agent-sessions` |
 | `agent_sessions.get(id)`, `agent_sessions.rename(id, name=)`, `agent_sessions.extend(id, ttl_seconds= or expires_at= or no_expiry=)`, `agent_sessions.end(id)` | `/v2/agent-sessions/:id` |
-| `agent_sessions.add_service(id, service_id)`, `agent_sessions.remove_service(id, service_id)` (a service's id or a source's) | `PUT`, `DELETE /v2/agent-sessions/:id/services/:serviceId` |
+| `agent_sessions.add_service(id, service_id)`, `agent_sessions.remove_service(id, service_id)` | `PUT`, `DELETE /v2/agent-sessions/:id/services/:serviceId` |
 | `approvals.list(vault=)`, `approvals.decide(id, vault=, decision=)` (a key needs `approve`) | `/v2/approvals` |
 | `machines.list(vault_id, limit=, cursor=)`, `machines.iterate(vault_id)` | `GET /v2/vaults/:id/machines` |
 | `machines.create(vault_id, name=, description=)` | `POST /v2/vaults/:id/machines` |
@@ -436,6 +441,36 @@ save_to_your_secret_store(
 - `can_change` on each machine says whether you may rename, pause and delete it, and make and revoke its auth keys. A device is not a machine: `onecli login` makes it, `onecli devices` manages it, and its id answers 404 here.
 - `keys.revoke(id)` leaves the auth keys that key made working. `revoke_auth_keys=True` revokes them too. `auth_key_count` on a key says how many are live.
 - `auth_keys.create` is never sent twice by the SDK after it may have run, and you should not wrap it in a retry of your own: see [Retries](#retries-timeouts-and-request-ids).
+
+### Keys from a password manager
+
+A key's value can stay in 1Password or Bitwarden. The key points at an item, and the gateway reads the value when a call uses it. OneCLI never shows or keeps it.
+
+```python
+source = onecli.vaults.connect_source(
+    vault.id, provider="onepassword", service_account_token=os.environ["OP_SERVICE_ACCOUNT_TOKEN"]
+)
+
+# Find the field a level at a time: 1Password's vaults, then their items, then fields.
+top = onecli.sources.entries(source.id).data
+items = onecli.sources.entries(source.id, parent=top[0].id, search="openai").data
+fields = onecli.sources.entries(source.id, parent=items[0].id).data
+ref = next(f.ref for f in fields if f.ref)
+onecli.sources.check(source.id, ref)  # found=True, or OneCLIApiError
+
+onecli.services.create(
+    vault.id,
+    kind="llm_key",
+    provider="openai",
+    source={"provider": "onepassword", "ref": ref, "label": ["Engineering", "OpenAI"]},
+)
+```
+
+- A vault has one connection of each provider. `connect_source` again replaces it. Bitwarden takes the `pairing_code` that `aac listen --psk` prints. The token and the code never show in a `repr`, an error or `on_response`, and no answer carries them.
+- `capabilities` on a source says how an item is found: `browse` lists entries level by level (`parent=` an entry's `id`, `search=` filters names), and a source with only `search` needs `search=`, the website. A field's `ref` is what a key's `source` takes: `op://vault/item/field` or `bw://<item id>/password`.
+- A key takes exactly one of `value` and `source`, in `services.create` and in `services.set_value`. Both or neither is refused before any call. A key with a source needs vault manage. `service.source` says where a key reads its value (`None`: a value kept here, or an app), never the value.
+- `sources.check` answers `found=True`. Otherwise it raises `OneCLIApiError` with the reason in `error.details[0].issue`: `not_found`, `not_header_safe` or `invalid_ref` (422), `not_connected` (409), or 503 and 429 when the password manager cannot answer now.
+- `used_by` on a source counts the vault's keys that read from it. `services.list(vault.id, source="onepassword")` lists them.
 
 ## Retries, timeouts and request ids
 

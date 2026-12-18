@@ -85,7 +85,19 @@ OWNER_CALLS: dict[str, Callable[[OneCLI], object]] = {
     "vaults.delete": lambda oc: oc.vaults.delete("v1"),
     "vaults.sources": lambda oc: oc.vaults.sources("v1", limit=5, cursor="c1"),
     "vaults.iterate_sources": lambda oc: drain(oc.vaults.iterate_sources("v1")),
-    "services.list": lambda oc: oc.services.list("v1", deleted=True, limit=5, cursor="c1"),
+    "vaults.connect_source": lambda oc: oc.vaults.connect_source(
+        "v1", provider="bitwarden", pairing_code="made-up-code"
+    ),
+    "sources.get": lambda oc: oc.sources.get("src1"),
+    "sources.disconnect": lambda oc: oc.sources.disconnect("src1"),
+    "sources.entries": lambda oc: oc.sources.entries(
+        "src1", parent="e1", search="open", limit=5, cursor="c1"
+    ),
+    "sources.iterate_entries": lambda oc: drain(oc.sources.iterate_entries("src1")),
+    "sources.check": lambda oc: oc.sources.check("src1", "op://a/b/c"),
+    "services.list": lambda oc: oc.services.list(
+        "v1", deleted=True, source="onepassword", limit=5, cursor="c1"
+    ),
     "services.iterate": lambda oc: drain(oc.services.iterate("v1")),
     "services.create": lambda oc: oc.services.create(
         "v1", kind="api_key", name="k", value="made-up-value", host_pattern="api.example.com"
@@ -234,6 +246,20 @@ NOT_COVERED: dict[str, str] = {
     "DELETE /v2/vaults/{id}/logo": "dashboard only: removes the vault's image, signed in.",
     "GET /v2/vault-logos/{vaultId}/{key}": "an image for an <img> tag, not a JSON call.",
     "POST /v2/organizations": "signed-in session only: makes an organization.",
+    "POST /v2/signups": "the CLI's own: `onecli signup` makes an unclaimed account.",
+    "POST /v2/signups/lookup": "the claim page: shows a sign-up before any sign-in.",
+    "GET /v2/signups/me": "the CLI's own: reads the calling device's sign-up.",
+    "PATCH /v2/signups/me": "the CLI's own: changes the calling device's sign-up.",
+    "DELETE /v2/signups/me": "the CLI's own: deletes the calling device's sign-up.",
+    "POST /v2/signups/verify": "the claim page: a signed-in person looks a code up.",
+    "POST /v2/signups/{id}/claim": "the claim page: a signed-in person claims a sign-up.",
+    "GET /v2/skill/{file}": "no SDK call yet: one more file of the skill, as markdown.",
+    "GET /v2/vaults/{id}/requested-services": (
+        "dashboard only: what agents asked for when a sign-up was claimed into the vault."
+    ),
+    "DELETE /v2/vaults/{id}/requested-services": (
+        "dashboard only: clears what agents asked for on a vault."
+    ),
 }
 
 IdempotencyKey = Literal["takes", "refuses", "none", "unknown"]
