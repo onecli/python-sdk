@@ -159,7 +159,7 @@ With `AsyncOneCLI`: `async with await onecli.agent_sessions.create(...) as sessi
 - A list of service ids: the session may use those and nothing else. `onecli.services.list(vault.id)` gives the ids. An empty list starts a session with no service.
 - `"all"`: every service the vault has now. A service added to the vault later is not in the session.
 
-A session is never given a password manager. A key points at an item in one instead (see [Keys from a password manager](#keys-from-a-password-manager)), and a session that has the key gets the item's value. `source_ids` is gone from `agent_sessions.create`: the server answers 422 with `source_not_listable` for any source.
+A session is never given a secret manager. A key points at an item in one instead (see [Keys from a secret manager](#keys-from-a-secret-manager)), and a session that has the key gets the item's value. `source_ids` is gone from `agent_sessions.create`: the server answers 422 with `source_not_listable` for any source.
 
 Leaving `services` out is a type error, and at run time a `TypeError` before any call. The server refuses such a call too (422) and starts nothing. The SDK never reads a missing list as `"all"`.
 
@@ -383,7 +383,7 @@ Ids, and the one value a call is about (a key's new value, a version), come firs
 | `vaults.list(q=, limit=, cursor=)`, `vaults.iterate(q=)` | `GET /v2/vaults` |
 | `vaults.get(id)`, `vaults.create(name=)`, `vaults.rename(id, name=)`, `vaults.delete(id)` | `/v2/vaults/:id` |
 | `vaults.get_by_name(name)` (the one vault with exactly this name) | `GET /v2/vaults?q=` |
-| `vaults.sources(id, limit=, cursor=)`, `vaults.iterate_sources(id)` (connected password managers) | `GET /v2/vaults/:id/sources` |
+| `vaults.sources(id, limit=, cursor=)`, `vaults.iterate_sources(id)` (connected secret managers) | `GET /v2/vaults/:id/sources` |
 | `vaults.connect_source(id, provider="onepassword", service_account_token=)`, `vaults.connect_source(id, provider="bitwarden", pairing_code=)` | `POST /v2/vaults/:id/sources` |
 | `sources.get(id)` (with `live`: whether it works now), `sources.disconnect(id)` | `/v2/sources/:id` |
 | `sources.entries(id, parent=, search=, limit=, cursor=)`, `sources.iterate_entries(id, parent=, search=)` | `GET /v2/sources/:id/entries` |
@@ -442,7 +442,7 @@ save_to_your_secret_store(
 - `keys.revoke(id)` leaves the auth keys that key made working. `revoke_auth_keys=True` revokes them too. `auth_key_count` on a key says how many are live.
 - `auth_keys.create` is never sent twice by the SDK after it may have run, and you should not wrap it in a retry of your own: see [Retries](#retries-timeouts-and-request-ids).
 
-### Keys from a password manager
+### Keys from a secret manager
 
 A key's value can stay in 1Password or Bitwarden. The key points at an item, and the gateway reads the value when a call uses it. OneCLI never shows or keeps it.
 
@@ -469,7 +469,7 @@ onecli.services.create(
 - A vault has one connection of each provider. `connect_source` again replaces it. Bitwarden takes the `pairing_code` that `aac listen --psk` prints. The token and the code never show in a `repr`, an error or `on_response`, and no answer carries them.
 - `capabilities` on a source says how an item is found: `browse` lists entries level by level (`parent=` an entry's `id`, `search=` filters names), and a source with only `search` needs `search=`, the website. A field's `ref` is what a key's `source` takes: `op://vault/item/field` or `bw://<item id>/password`.
 - A key takes exactly one of `value` and `source`, in `services.create` and in `services.set_value`. Both or neither is refused before any call. A key with a source needs vault manage. `service.source` says where a key reads its value (`None`: a value kept here, or an app), never the value.
-- `sources.check` answers `found=True`. Otherwise it raises `OneCLIApiError` with the reason in `error.details[0].issue`: `not_found`, `not_header_safe` or `invalid_ref` (422), `not_connected` (409), or 503 and 429 when the password manager cannot answer now.
+- `sources.check` answers `found=True`. Otherwise it raises `OneCLIApiError` with the reason in `error.details[0].issue`: `not_found`, `not_header_safe` or `invalid_ref` (422), `not_connected` (409), or 503 and 429 when the secret manager cannot answer now.
 - `used_by` on a source counts the vault's keys that read from it. `services.list(vault.id, source="onepassword")` lists them.
 
 ## Retries, timeouts and request ids

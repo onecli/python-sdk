@@ -104,7 +104,7 @@ _START_LOST: Final = (
 )
 # The owner part's rule for the vault of a start.
 _NEEDS_ONE_VAULT: Final = "agent_sessions.create needs a vault_id or a vault_name, and not both."
-# A key's value is kept here or read from a password manager, never both.
+# A key's value is kept here or read from a secret manager, never both.
 _NEEDS_ONE_VALUE: Final = "{call} needs a value or a source, and not both."
 # The identity part's rule for a vault that was given and names nothing.
 _EMPTY_VAULT: Final = (
@@ -288,7 +288,7 @@ class VaultReads:
         timeout: float | None = None,
         max_retries: int | None = None,
     ) -> Page[Source]:
-        """One page of the password managers connected to a vault.
+        """One page of the secret managers connected to a vault.
 
         Never a token or a pairing code. ``capabilities`` says how an item is
         found in each (``sources.entries``), and ``used_by`` how many keys of
@@ -306,7 +306,7 @@ class VaultReads:
     def iterate_sources(
         self, vault_id: str, *, timeout: float | None = None, max_retries: int | None = None
     ) -> Iterator[Source]:
-        """Every password manager connected to a vault, page by page."""
+        """Every secret manager connected to a vault, page by page."""
 
         def load(cursor: str | None) -> Page[Source]:
             return self.sources(vault_id, cursor=cursor, timeout=timeout, max_retries=max_retries)
@@ -401,7 +401,7 @@ class Vaults(VaultReads):
         timeout: float | None = None,
         max_retries: int | None = None,
     ) -> Source:
-        """Connect a password manager to a vault, so its keys can read items from it.
+        """Connect a secret manager to a vault, so its keys can read items from it.
 
         1Password takes a ``service_account_token``, Bitwarden the
         ``pairing_code`` that ``aac listen --psk`` prints. A vault has one
@@ -453,7 +453,7 @@ class ServiceReads:
         Never a value. Their ids are what ``agent_sessions.create`` takes.
         ``deleted=True`` lists deleted services (restorable for 30 days) instead of
         live ones. With ``deleted=True`` an identity gets 403. ``source`` lists
-        only the keys that read their value from this password manager, by its
+        only the keys that read their value from this secret manager, by its
         provider (``onepassword`` or ``bitwarden``). It is not taken together
         with ``deleted=True``.
         """
@@ -580,7 +580,7 @@ class Services(ServiceReads):
         An API key needs ``name``, ``host_pattern`` and its value; an LLM key
         needs ``provider`` and its value. The value is exactly one of
         ``value`` (kept here, encrypted) or ``source``: an item the gateway
-        reads from a password manager connected to the vault, as a
+        reads from a secret manager connected to the vault, as a
         ``KeySourceWrite`` or a mapping (``provider``, ``ref``, and an optional
         ``label``). ``sources.entries`` lists the refs, and a key with a
         source needs vault manage. ``injection_config`` takes a model or a
@@ -667,7 +667,7 @@ class Services(ServiceReads):
     ) -> ServiceDetails:
         """Give a key a new value: exactly one of ``value`` or ``source``.
 
-        ``source`` points the key at an item in a password manager connected
+        ``source`` points the key at an item in a secret manager connected
         to the vault (see ``create``), and needs vault manage. Either way it
         makes a new version. ``if_match`` is required: the version you read.
         """
@@ -802,7 +802,7 @@ class Services(ServiceReads):
 
 
 class Sources:
-    """The password managers connected to vaults, by the id ``vaults.sources`` gives.
+    """The secret managers connected to vaults, by the id ``vaults.sources`` gives.
 
     Each call needs vault manage, except ``get``, which needs vault use.
     ``vaults.connect_source`` connects one. No answer ever holds a value, a
@@ -824,7 +824,7 @@ class Sources:
     def disconnect(
         self, source_id: str, *, timeout: float | None = None, max_retries: int | None = None
     ) -> None:
-        """Disconnect a password manager from its vault."""
+        """Disconnect a secret manager from its vault."""
         self._http.json(
             "DELETE", f"/v2/sources/{seg(source_id)}", timeout=timeout, max_retries=max_retries
         )
@@ -840,7 +840,7 @@ class Sources:
         timeout: float | None = None,
         max_retries: int | None = None,
     ) -> Page[SourceEntry]:
-        """One page of what a password manager holds: folders, items and their fields.
+        """One page of what a secret manager holds: folders, items and their fields.
 
         ``parent`` is an entry's ``id`` from an earlier page: list what is
         under it (unset: the top). ``search`` keeps the names that contain it,
@@ -868,7 +868,7 @@ class Sources:
         timeout: float | None = None,
         max_retries: int | None = None,
     ) -> Iterator[SourceEntry]:
-        """Every entry at one level of a password manager, page by page."""
+        """Every entry at one level of a secret manager, page by page."""
 
         def load(cursor: str | None) -> Page[SourceEntry]:
             return self.entries(
@@ -896,7 +896,7 @@ class Sources:
         Answers ``found=True``. Anything else raises ``OneCLIApiError``, with
         the reason in ``error.details[0].issue``: 422 ``not_found``,
         ``not_header_safe`` or ``invalid_ref``, 409 ``not_connected``, 503
-        when the password manager cannot be reached, 429 when it is busy.
+        when the secret manager cannot be reached, 429 when it is busy.
         """
         data = self._http.json(
             "POST",
@@ -1106,7 +1106,7 @@ class AgentSessions(Generic[_VaultOptionalT]):
         A device names one of its person's vaults.
         ``services`` is required: ``"all"`` for every service the vault has
         now, or the ids of the ones the session may use. Nothing is ever given
-        by default. A key that reads its value from a password manager is
+        by default. A key that reads its value from a secret manager is
         given like any other key. ``name``, ``kind``,
         ``provider`` and ``runtime`` are labels only. Another session on the
         vault may have the same name. A session is found by its id.

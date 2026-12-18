@@ -393,7 +393,7 @@ class AsyncOneCLIIdentity(_AsyncPart):
 class AsyncOneCLI(_AsyncPart):
     """The owner part: made with a managing key.
 
-    It manages vaults, their services and password managers, machines and
+    It manages vaults, their services and secret managers, machines and
     their auth keys, agent sessions and approvals on ``/v2``.
     ``AsyncOneCLI.identity()`` makes the identity part, and
     ``AsyncOneCLI.agent_session()`` a session's own part. Close it with

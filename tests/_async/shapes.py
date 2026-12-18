@@ -62,7 +62,7 @@ async def shapes(onecli: AsyncOneCLI) -> None:
     await create(vault_id="v1", services="all")
     await create(vault_name="Production", services=["svc1", "svc2"])
     await create(vault_id="v1", services=("svc1",))
-    # Password managers are no longer given to a session: a key points at an item.
+    # Secret managers are no longer given to a session: a key points at an item.
     await create(vault_id="v1", services="all", source_ids=["src1"])  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
     await create(vault_id="v1", services=[])
     # services is required: leaving it out never means "all".
@@ -137,8 +137,8 @@ async def shapes(onecli: AsyncOneCLI) -> None:
     await onecli.vaults.list("pr")  # pyright: ignore[reportCallIssue]  # ty: ignore[too-many-positional-arguments]
 
 
-async def password_managers(onecli: AsyncOneCLI) -> None:
-    # A key's value is kept here or read from a password manager.
+async def secret_managers(onecli: AsyncOneCLI) -> None:
+    # A key's value is kept here or read from a secret manager.
     op = {"provider": "onepassword", "ref": "op://Eng/OpenAI/credential"}
     assert_type(
         await onecli.services.create("v1", kind="llm_key", provider="openai", source=op), Service
@@ -152,7 +152,7 @@ async def password_managers(onecli: AsyncOneCLI) -> None:
     # Not both.
     await onecli.services.create("v1", kind="llm_key", provider="openai", value="v", source=op)  # pyright: ignore[reportCallIssue, reportArgumentType]  # ty: ignore[no-matching-overload]
     await onecli.services.set_value("i1", source=op, if_match=2)
-    # The password managers of a vault.
+    # The secret managers of a vault.
     assert_type(
         await onecli.vaults.connect_source("v1", provider="bitwarden", pairing_code="c"), Source
     )
