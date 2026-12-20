@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 __all__ = ["TOKEN_CHARS", "TOKEN_FAMILY", "TOKEN_PREFIXES", "TokenKind"]
 
-TokenKind = Literal["managing", "auth_key", "device", "session", "poll", "directory_sync"]
+TokenKind = Literal["managing", "auth_key", "device", "session", "directory_sync"]
 
 TOKEN_FAMILY: Final = "oc_"  # noqa: S105 - the start of a token, not one
 """Every token and key of the server starts with this: each prefix below, and
@@ -39,8 +39,6 @@ TOKEN_PREFIXES: Final[Mapping[TokenKind, str]] = MappingProxyType(
         "device": "oc_device_",
         # An agent session's token.
         "session": "oc_agent_",
-        # The token an agent session request is read with.
-        "poll": "oc_poll_",
         # A directory sync token.
         "directory_sync": "oc_scim_",
     }

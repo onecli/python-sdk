@@ -12,14 +12,12 @@ from __future__ import annotations
 
 import functools
 import traceback
-from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import httpx2
 import pytest
 
 from onecli import (
-    AgentSessionRequest,
     OneCLI,
     OneCLIAgentSession,
     OneCLIApiError,
@@ -31,7 +29,7 @@ from onecli._session_env import build_session_env
 from onecli._sync._http import Http
 from onecli._wire import HiddenBody, Secret
 from onecli.types import HeaderInjection
-from tests._sync.recording import fake_clock, record
+from tests._sync.recording import record
 from tests.stubs import in_order, json_answer, lost, v2_error
 
 if TYPE_CHECKING:
@@ -43,7 +41,6 @@ if TYPE_CHECKING:
 URL = "https://api.test"
 KEY = "_".join(["oc", "key", "framelocals0123456789"])
 TOKEN = "_".join(["oc", "agent", "framelocals0123456789"])
-POLL = "_".join(["oc", "poll", "framelocals0123456789"])
 AUTH_KEY = "_".join(["oc", "auth", "framelocals0123456789"])
 # A key of the caller's own, with no shape redact could know.
 VALUE = "-".join(["sk", "live", "framelocals0123456789"])
@@ -51,19 +48,11 @@ VALUE = "-".join(["sk", "live", "framelocals0123456789"])
 # Bitwarden pairing code.
 OP_TOKEN = "_".join(["ops", "framelocals0123456789"])
 PAIRING = "_".join(["a1" * 32, "b2" * 32])
-SECRETS = (KEY, TOKEN, POLL, AUTH_KEY, VALUE, OP_TOKEN, PAIRING)
+SECRETS = (KEY, TOKEN, AUTH_KEY, VALUE, OP_TOKEN, PAIRING)
 
 BAD_GATEWAY = {"address": "not an address", "scheme": "ftp"}
 STARTED = {"id": "ses_1", "name": "box", "vaultId": "vlt_1", "token": TOKEN, "expiresAt": None}
 SELF = {"id": "ses_1", "name": "box", "vault": {"id": "vlt_1", "name": "ci"}, "expiresAt": None}
-REQUEST = {
-    "id": "asr_1",
-    "userCode": "BCDF-GHJK",
-    "verificationUrl": "https://app.test/connect",
-    "pollToken": POLL,
-    "expiresAt": (datetime.now(UTC) + timedelta(minutes=15)).isoformat(),
-    "interval": 5,
-}
 
 
 def _repr(value: object) -> str:
@@ -561,32 +550,32 @@ class TestANewAuthKey:
         assert shown(error) == []
 
 
-class TestAnAgentSessionRequest:
-    def test_shows_no_poll_token_when_the_servers_start_cannot_be_used(
-        self, monkeypatch: pytest.MonkeyPatch
+class TestASignup:
+    @pytest.mark.parametrize("secret", [KEY, TOKEN], ids=["a managing key", "a token"])
+    def test_shows_no_part_of_an_answer_that_is_refused_for_holding_no_sign_up_key(
+        self, monkeypatch: pytest.MonkeyPatch, secret: str
     ) -> None:
-        record(monkeypatch, in_order(json_answer(201, {**REQUEST, "userCode": "not a code!"})))
-        error = failure(functools.partial(OneCLI.request_session, url=URL))
-        assert "not safe to use" in str(error)
+        record(monkeypatch, in_order(json_answer(201, {"id": "sgn_1", "key": secret})))
+        start = functools.partial(OneCLI.signup, computer="agent", url=URL)
+        error = failure(start)
+        assert "OneCLI answered without the sign-up's key." in str(error)
         assert shown(error) == []
 
-    @pytest.mark.parametrize("answer", [lost, down], ids=["no answer", "500"])
-    def test_shows_no_poll_token_when_a_poll_fails(
-        self, monkeypatch: pytest.MonkeyPatch, answer: Answer
+    def test_shows_no_key_of_a_replace_that_failed_after_it_was_answered(
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        fake_clock(monkeypatch)
-        calls = record(monkeypatch, in_order(json_answer(201, REQUEST), answer))
-        request = OneCLI.request_session(url=URL, max_retries=0)
-        assert shown(failure(request.wait)) == []
-        # The poll did carry the token: the check above is not about an empty body.
-        assert calls[-1].body == {"pollToken": POLL}
+        record(monkeypatch, in_order(json_answer(201, {"key": TOKEN})))
+        signups = OneCLI.identity(auth_key=AUTH_KEY, url=URL).signups
+        error = failure(signups.replace_key)
+        assert "OneCLI answered without the new key." in str(error)
+        assert shown(error) == []
 
 
 def test_the_holders_of_a_secret_never_show_it() -> None:
     assert repr(Secret(TOKEN)) == "[redacted]"
-    hidden = HiddenBody({"pollToken": POLL})
+    hidden = HiddenBody({"key": AUTH_KEY})
     assert repr(hidden) == "[redacted]"
-    assert hidden.reveal() == {"pollToken": POLL}
+    assert hidden.reveal() == {"key": AUTH_KEY}
 
 
 def test_the_checks_of_a_key_never_raise_from_a_frame_that_holds_it() -> None:
@@ -622,7 +611,6 @@ def test_the_check_itself_sees_a_secret_in_a_frame_of_the_sdk() -> None:
         OneCLI,
         OneCLIAgentSession,
         OneCLIIdentity,
-        AgentSessionRequest,
         Http,
     ],
 )

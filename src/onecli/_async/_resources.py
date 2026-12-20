@@ -1572,14 +1572,13 @@ class AsyncAuthKeys:
         machine_id: str,
         *,
         name: str,
-        expires_in_days: int | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
     ) -> CreatedAuthKey:
         """Make an auth key for a machine.
 
-        It ends after ``expires_in_days`` (1 to 365, 90 when left out): there
-        is no key that never ends.
+        It has no end date. It stops by itself after 90 days unused: a key
+        in use keeps working until it is revoked.
 
         The answer shows the key once, so this call is never sent again after
         it may have run: a second send could make a second key. It is tried
@@ -1596,7 +1595,7 @@ class AsyncAuthKeys:
         data = await self._http.json(
             "POST",
             f"/v2/machines/{seg(machine_id)}/auth-keys",
-            body=_body(name=name, expiresInDays=expires_in_days),
+            body={"name": name},
             if_lost=_AUTH_KEY_LOST,
             timeout=timeout,
             max_retries=max_retries,

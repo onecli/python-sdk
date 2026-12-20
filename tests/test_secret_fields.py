@@ -30,13 +30,14 @@ def test_every_secret_field_of_the_table_is_hidden() -> None:
         "ConnectOnePassword",
         "CreatedKey",
         "NewAuthKey",
+        "SignupKey",
         "StartedAgentSession",
         "StartedSignup",
     ):
         assert model in names
     assert ("StartedSignup", "claim_url") in HIDDEN
     assert ("StartedSignup", "code") in HIDDEN
-    assert ("StartedSignup", "device_key") in HIDDEN
+    assert ("StartedSignup", "key") in HIDDEN
 
 
 @pytest.mark.parametrize(("name", "field"), HIDDEN)

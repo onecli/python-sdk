@@ -49,17 +49,6 @@ BODY: dict[str, object] = {
     "key": AUTH_KEY,
 }
 
-# A started agent session request, and the session its poll collects.
-STARTED: dict[str, object] = {
-    "id": "q1",
-    "userCode": "BCDF-GHJK",
-    "verificationUrl": "https://app.test/connect",
-    "pollToken": "_".join(["oc", "poll", "speccoverage0123456789"]),
-    "expiresAt": "2099-01-01T00:00:00.000Z",
-    "interval": 5,
-}
-COLLECTED: dict[str, object] = {**BODY, "vaultId": "v1", "token": TOKEN}
-
 # The answer to a search for the vault named Prod, which vaults.get_by_name needs.
 FOUND: dict[str, object] = {"data": [{"id": "v1", "name": "Prod"}], "nextCursor": None}
 
@@ -142,7 +131,7 @@ OWNER_CALLS: dict[str, Callable[[OneCLI], object]] = {
     "machines.delete": lambda oc: oc.machines.delete("d1"),
     "auth_keys.list": lambda oc: oc.auth_keys.list("d1", limit=5, cursor="c1"),
     "auth_keys.iterate": lambda oc: drain(oc.auth_keys.iterate("d1")),
-    "auth_keys.create": lambda oc: oc.auth_keys.create("d1", name="runner", expires_in_days=30),
+    "auth_keys.create": lambda oc: oc.auth_keys.create("d1", name="runner"),
     "auth_keys.revoke": lambda oc: oc.auth_keys.revoke("d1", "k1", end_sessions=True),
     "org_rules.list": lambda oc: oc.org_rules.list(),
     "org_rules.get": lambda oc: oc.org_rules.get("r1"),
@@ -167,6 +156,7 @@ SESSION_CALLS: dict[str, Callable[[OneCLIAgentSession], object]] = {
     "services": lambda me: me.services(limit=5, cursor="c1"),
     "iterate_services": lambda me: drain(me.iterate_services()),
     "check": lambda me: me.check("GET", "https://api.example.com/x"),
+    "request_service": lambda me: me.request_service("gmail"),
     "end": lambda me: me.end(),
 }
 
@@ -175,6 +165,8 @@ SESSION_CALLS: dict[str, Callable[[OneCLIAgentSession], object]] = {
 # offers is checked by name, and each path against the spec.
 IDENTITY_CALLS: dict[str, Callable[[OneCLIIdentity], object]] = {
     "me": lambda me: me.me(),
+    "signups.me": lambda me: me.signups.me(),
+    "signups.replace_key": lambda me: me.signups.replace_key(),
     "vaults.list": lambda me: me.vaults.list(q="pr", limit=5, cursor="c1"),
     "vaults.iterate": lambda me: drain(me.vaults.iterate()),
     "vaults.get": lambda me: me.vaults.get("v1"),
@@ -199,21 +191,12 @@ IDENTITY_CALLS: dict[str, Callable[[OneCLIIdentity], object]] = {
 
 # Not walked, as node-sdk's toJSON and v1 are not: close makes no call,
 # identity and agent_session make the other two parts (each walked by itself),
-# and request_session is the static call, made by itself below.
-NOT_WALKED = frozenset({"close", "agent_session", "identity", "request_session"})
+# and signup is the static call, made by itself below.
+NOT_WALKED = frozenset({"close", "agent_session", "identity", "signup"})
 
 # The operations of the spec that the SDK does not call, each with the reason.
 # The reasons come from what the spec says about the operation.
 NOT_COVERED: dict[str, str] = {
-    "POST /v2/agent-session-requests/verify": (
-        "agent session request: a signed-in person looks the code up in the dashboard."
-    ),
-    "POST /v2/agent-session-requests/{id}/approve": (
-        "agent session request: a signed-in person approves it in the dashboard."
-    ),
-    "POST /v2/agent-session-requests/{id}/deny": (
-        "agent session request: a signed-in person denies it in the dashboard."
-    ),
     "GET /v2/apps": "no SDK call yet: the list of apps that can be connected.",
     "GET /v2/audit": "signed-in session only: the audit log.",
     "GET /v2/counts": "no SDK call yet: totals for the dashboard's overview.",
@@ -223,6 +206,7 @@ NOT_COVERED: dict[str, str] = {
     "PATCH /v2/me/devices/{id}": "the CLI's own: renames a device.",
     "DELETE /v2/me/devices/{id}": "the CLI's own: signs one device out.",
     "DELETE /v2/me/device": "the CLI's own: `onecli logout` signs the calling device out.",
+    "GET /v2/agent-sessions/me/approvals": "the CLI's own: `onecli exec` watches held calls.",
     "GET /v2/me": "no SDK call yet: who the caller is and their organizations.",
     "PATCH /v2/me": "signed-in session only: a person changes their own name.",
     "PATCH /v2/org": "the owner, signed in: renames the organization.",
@@ -246,11 +230,9 @@ NOT_COVERED: dict[str, str] = {
     "DELETE /v2/vaults/{id}/logo": "dashboard only: removes the vault's image, signed in.",
     "GET /v2/vault-logos/{vaultId}/{key}": "an image for an <img> tag, not a JSON call.",
     "POST /v2/organizations": "signed-in session only: makes an organization.",
-    "POST /v2/signups": "the CLI's own: `onecli signup` makes an unclaimed account.",
     "POST /v2/signups/lookup": "the claim page: shows a sign-up before any sign-in.",
-    "GET /v2/signups/me": "the CLI's own: reads the calling device's sign-up.",
-    "PATCH /v2/signups/me": "the CLI's own: changes the calling device's sign-up.",
-    "DELETE /v2/signups/me": "the CLI's own: deletes the calling device's sign-up.",
+    "PATCH /v2/signups/me": "the CLI's own: changes the calling key's sign-up.",
+    "DELETE /v2/signups/me": "the CLI's own: deletes the calling key's sign-up.",
     "POST /v2/signups/verify": "the claim page: a signed-in person looks a code up.",
     "POST /v2/signups/{id}/claim": "the claim page: a signed-in person claims a sign-up.",
     "GET /v2/skill/{file}": "no SDK call yet: one more file of the skill, as markdown.",
@@ -437,8 +419,13 @@ def identity() -> OneCLIIdentity:
     return OneCLI.identity(auth_key=AUTH_KEY, url=URL)
 
 
-# The security scheme of the spec that each part's credential answers to.
-SCHEME_OF = {KEY: "userBearer", TOKEN: "agentSessionBearer", AUTH_KEY: "identityBearer"}
+# The security schemes of the spec that each part's credential answers to. An
+# auth key also reads and swaps its own sign-up (signupKeyBearer).
+SCHEME_OF = {
+    KEY: ("userBearer",),
+    TOKEN: ("agentSessionBearer",),
+    AUTH_KEY: ("identityBearer", "signupKeyBearer"),
+}
 
 
 OPERATIONS = read_operations()
@@ -448,10 +435,6 @@ SPEC_KEYS = [o.key for o in OPERATIONS]
 def answer(call: RecordedCall) -> httpx2.Response:
     if call.path == "/v2/vaults" and call.query.get("q") == "Prod":
         return json_answer(200, FOUND)
-    if call.path == "/v2/agent-session-requests":
-        return json_answer(201, STARTED)
-    if call.path == "/v2/agent-session-requests/q1/token":
-        return json_answer(200, COLLECTED)
     return json_answer(200, BODY)
 
 
@@ -462,10 +445,8 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[RecordedCall]:
     oc = owner()
     for call in OWNER_CALLS.values():
         call(oc)
-    # The static call: a place with no token asks a person for a session, is
-    # approved, and the session it collected ends itself.
-    request = OneCLI.request_session(name="box", runtime="linux", kind="claude", url=URL)
-    (request.wait()).end()
+    # The static call: an agent with no key signs up.
+    OneCLI.signup(computer="agent", name="box", kind="claude", url=URL)
     me = session()
     for call in SESSION_CALLS.values():
         call(me)
@@ -480,7 +461,7 @@ def test_calls_every_public_method_of_the_three_parts(calls: list[RecordedCall])
     assert sorted(SESSION_CALLS) == method_names(session())
     assert sorted(IDENTITY_CALLS) == method_names(identity())
     # One call or more for each method.
-    assert len(calls) >= len(OWNER_CALLS) + len(SESSION_CALLS) + len(IDENTITY_CALLS) + 3
+    assert len(calls) >= len(OWNER_CALLS) + len(SESSION_CALLS) + len(IDENTITY_CALLS) + 1
 
 
 def test_sends_each_parts_credential_only_to_operations_that_take_it(
@@ -492,13 +473,13 @@ def test_sends_each_parts_credential_only_to_operations_that_take_it(
     by_identity = 0
     for call in calls:
         bearer = call.headers.get("authorization", "").removeprefix("Bearer ")
-        scheme = SCHEME_OF.get(bearer)
+        schemes = SCHEME_OF.get(bearer)
         operation = operation_of(OPERATIONS, call)
-        if operation is None or scheme is None:
+        if operation is None or schemes is None:
             continue
-        by_identity += scheme == "identityBearer"
-        if scheme not in operation.security:
-            wrong.append(f"{operation.key} does not take {scheme}")
+        by_identity += bearer == AUTH_KEY
+        if not any(s in operation.security for s in schemes):
+            wrong.append(f"{operation.key} does not take {' or '.join(schemes)}")
     assert wrong == []
     assert by_identity >= len(IDENTITY_CALLS)
 

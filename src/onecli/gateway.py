@@ -125,19 +125,19 @@ class ServiceHostMismatchError(TypedDict):
 
 
 class ServiceNeedsReconnectError(TypedDict):
-    """401: the provider rejected the service's saved login. ``connect_url`` reconnects it."""
+    """401: the provider rejected the service's saved login. ``url`` reconnects it."""
 
     error: Literal["service_needs_reconnect"]
     message: str
     provider: str
     service_id: str
-    connect_url: str
+    url: str
 
 
 class NotInSessionError(TypedDict):
     """401/403 (the upstream status is kept): the vault has a service for this host.
 
-    The session does not include it. ``manage_url`` opens the session's
+    The session does not include it. ``url`` opens the session's
     page, where a person can add it.
     """
 
@@ -145,7 +145,7 @@ class NotInSessionError(TypedDict):
     message: str
     provider: str
     service_id: str
-    manage_url: str
+    url: str
 
 
 class PermissionNotSetError(TypedDict):
@@ -153,14 +153,14 @@ class PermissionNotSetError(TypedDict):
 
     The vault has not said what agents may do with it, so the request went
     out without it. Asking for the service again changes nothing:
-    ``manage_url`` opens the service's page, where a person sets it.
+    ``url`` opens the service's page, where a person sets it.
     """
 
     error: Literal["permission_not_set"]
     message: str
     provider: str
     service_id: str
-    manage_url: str
+    url: str
 
 
 class PermissionNeverError(TypedDict):
@@ -168,22 +168,22 @@ class PermissionNeverError(TypedDict):
 
     The session has the service, but the vault is set to never give it to
     agents, so the request went out without it. It was not blocked. Only a
-    person can change that, at ``manage_url``.
+    person can change that, at ``url``.
     """
 
     error: Literal["permission_never"]
     message: str
     provider: str
     service_id: str
-    manage_url: str
+    url: str
 
 
 class NoServiceError(TypedDict):
     """401/403 (the upstream status is kept): the vault has nothing for this host.
 
-    A person can add it. For a known app, ``provider`` and ``connect_url``
-    (where a person connects it) are set. For any other host, ``path`` and
-    ``secret_url`` (where a person adds a key for it) are.
+    A person can add it, at ``url``: where they connect a known app, or add a
+    key for any other host. For a known app, ``provider`` is set. For any
+    other host, ``path`` is.
     """
 
     error: Literal["no_service"]
@@ -191,21 +191,20 @@ class NoServiceError(TypedDict):
     hostname: str
     provider: NotRequired[str]
     path: NotRequired[str]
-    connect_url: NotRequired[str]
-    secret_url: NotRequired[str]
+    url: NotRequired[str]
 
 
 class CredentialUnavailableError(TypedDict):
     """401/403 (the upstream status is kept): the stored value could not be read.
 
-    The request went out without it. ``manage_url`` is where the value is entered again.
+    The request went out without it. ``url`` is where the value is entered again.
     """
 
     error: Literal["credential_unavailable"]
     message: str
     provider: str
     service_id: str
-    manage_url: str
+    url: str
 
 
 class GithubOrgAccessRequiredError(TypedDict):
@@ -216,7 +215,7 @@ class GithubOrgAccessRequiredError(TypedDict):
     provider: str
     org: str
     reason: Literal["approval_required", "sso_required"]
-    connect_url: str
+    url: str
 
 
 class CleartextRefusedError(TypedDict):
@@ -236,7 +235,7 @@ class BlockedByPolicyError(TypedDict):
     rule_name: str
     method: str
     path: str
-    dashboard_url: str
+    url: str
 
 
 class BlockedByDefaultPolicyError(TypedDict):
@@ -247,7 +246,7 @@ class BlockedByDefaultPolicyError(TypedDict):
     method: str
     host: str
     path: str
-    dashboard_url: str
+    url: str
 
 
 class MethodOverrideRefusedError(TypedDict):

@@ -88,7 +88,7 @@ def assert_owner_key(key: Secret) -> None:
             "part. OneCLI(key=...) needs a managing key (oc_key_...)."
         )
         raise OneCLIError(msg)
-    if kind in {"poll", "directory_sync"}:
+    if kind == "directory_sync":
         msg = "This token is not a key. OneCLI(key=...) needs a managing key (oc_key_...)."
         raise OneCLIError(msg)
 

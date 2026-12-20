@@ -22,8 +22,8 @@ from onecli._retry import (
     should_retry,
     wait_ms,
 )
+from onecli._sync import _io
 from onecli._sync._io import (
-    REAL_CLOCK,
     Clock,
     checkpoint,
     new_client,
@@ -135,7 +135,7 @@ class Http:
         max_retries: int,
         on_response: ResponseHook | None = None,
         http_client: httpx2.Client | None = None,
-        clock: Clock = REAL_CLOCK,
+        clock: Clock | None = None,
     ) -> None:
         self.base_url: Final = normalize_base_url(base_url)
         self.timeout: Final = check_timeout(timeout)
@@ -149,7 +149,8 @@ class Http:
             raise OneCLIError(msg)
         self._bearer: Final = bearer
         self._on_response: Final = on_response
-        self._clock: Final = clock
+        # Read at call time, not at import, so a test can put a fake clock in its place.
+        self._clock: Final = _io.REAL_CLOCK if clock is None else clock
         self._owns_client: Final = http_client is None
         self._client: Final = new_client(_no_cookies()) if http_client is None else http_client
 

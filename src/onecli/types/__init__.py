@@ -66,8 +66,17 @@ from onecli.types._openapi import (
     ServiceVersion,
     ServiceVersionRestored,
     SessionCheck,
+    SessionCheckApp,
+    SessionCheckCall,
+    SessionCheckRequest,
+    SessionCheckService,
+    SessionCheckServiceId,
     SessionCheckUnknown,
     SessionGateway,
+    Signup,
+    SignupIdentity,
+    SignupService,
+    SignupUnknownService,
     Source,
     SourceCheck,
     SourceDetails,
@@ -153,13 +162,23 @@ __all__ = [
     "ServiceDetails",
     "ServiceKind",
     "ServicePermissions",
+    "ServiceRequest",
     "ServiceState",
     "ServiceVersion",
     "ServiceVersionRestored",
     "SessionCheck",
+    "SessionCheckApp",
+    "SessionCheckCall",
     "SessionCheckDecision",
+    "SessionCheckRequest",
+    "SessionCheckService",
+    "SessionCheckServiceId",
     "SessionCheckUnknown",
     "SessionGateway",
+    "Signup",
+    "SignupIdentity",
+    "SignupService",
+    "SignupUnknownService",
     "Source",
     "SourceCheck",
     "SourceDetails",
@@ -194,6 +213,19 @@ class ApprovalList(Model):
     """True: you can use more vaults than one call reads. Name a vault to read it."""
 
 
+class ServiceRequest(Model):
+    """What ``request_service`` answers: ready, or the one line to send your person."""
+
+    ready: bool
+    """True: the session has the service. A call may still wait for a person's approval."""
+    url: str | None
+    """The link a person opens to add it. None when nothing is for a person to do."""
+    app: SessionCheckApp | None
+    """The app the service is for, when known."""
+    line: str | None
+    """``Tap to add <app>: <url>``, to send your person as is. None when ready or with no link."""
+
+
 # Names for the server's own error shape, as node-sdk has them.
 ApiErrorBody = Error
 ApiErrorDetail = ErrorDetail
@@ -210,10 +242,6 @@ ApiErrorCode = Literal[
     "idempotency_conflict",
     "precondition_required",
     "rate_limited",
-    "authorization_pending",
-    "slow_down",
-    "access_denied",
-    "expired_token",
     "internal",
     "unavailable",
 ]

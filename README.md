@@ -42,11 +42,11 @@ A vault holds **services**: keys and app connections. An **agent session** is a 
 | --- | --- | --- | --- |
 | Owner | `OneCLI(key=...)` | a managing key (`oc_key_...`), or a device key that may manage | manage vaults and services, machines and their auth keys, start and end agent sessions, answer requests |
 | Identity | `OneCLI.identity()` | a machine's auth key (`oc_auth_...`) or a device key (`oc_device_...`) | start agent sessions on the vaults it reaches, change and end the ones it started, read those vaults and their services. Nothing else |
-| The session's own | `OneCLI.agent_session()` | the session's token (`oc_agent_...`) | see the services it was given, check a call, set up a sandbox, end itself |
+| The session's own | `OneCLI.agent_session()` | the session's token (`oc_agent_...`) | see the services it was given, check a call, ask for a service, set up a sandbox, end itself |
 
 A key of the wrong kind raises at once, before any network call, and the message names the right part. The server checks every call anyway: a session's token and an auth key never reach a managing call, and a session can never give itself a service or more time.
 
-No key at all? [`OneCLI.request_session()`](#an-agent-that-asks-for-a-session-with-no-key) asks a person to start a session for your agent, and they pick its vault and services.
+No key at all? [`OneCLI.signup()`](#an-agent-with-no-key-signs-up) gives your agent a key at once, and a person claims it into their organization.
 
 ## Start a session with an auth key
 
@@ -72,12 +72,13 @@ The session is the same `AgentSession` the owner part answers: see [An agent ses
 
 - **Which vault.** A machine has one vault, so `vault_id` and `vault_name` can be left out. A device reaches every vault its person can use, so it names one. A vault the identity does not reach answers 404. An empty `vault_id` or `vault_name` is refused: leave both out to mean the machine's own vault.
 - **Its own sessions only.** `identity.agent_sessions.list()` shows the sessions this identity started, and another one's session answers 404. A device key that may manage acts as its person here instead, and sees what its person sees. A session a device starts is the device's, and signing the device out ends it.
-- **No tie to the key.** An auth key always ends (90 days unless set, 365 at most), and a device key after 90 days. Its end or its revoke does not end the sessions it started: they belong to the identity.
+- **No tie to the key.** An auth key has no end date: it stops by itself after 90 days unused. A device key ends after 90 days. Its end or its revoke does not end the sessions it started: they belong to the identity.
 - **Paused or deleted.** A person can pause a machine: its auth keys answer 403 (`error.details[0].issue` is `identity_paused`) and its sessions are paused, until it is turned on again. Deleting it revokes its auth keys and ends its sessions. An auth key that ran out, was revoked or belongs to a deleted machine answers 401, and so does a signed-out device key (run `onecli login` again). A call an identity may not make answers 403 with `identity_not_allowed`.
 
 | Call | Route |
 | --- | --- |
-| `me()` (the identity, `machine` or `device`, its organization, and the key that called with its end date) | `GET /v2/identity` |
+| `me()` (the identity, `machine` or `device`, its organization, and the key that called with its end date, `None` for no end) | `GET /v2/identity` |
+| `signups.me()`, `signups.replace_key()` (a key from `OneCLI.signup()` only) | `GET /v2/signups/me`, `POST /v2/signups/me/key` |
 | `vaults.list(q=, limit=, cursor=)`, `vaults.iterate()`, `vaults.get(id)`, `vaults.get_by_name(name)` | `GET /v2/vaults`, `GET /v2/vaults/:id` |
 | `vaults.sources(id)`, `vaults.iterate_sources(id)` | `GET /v2/vaults/:id/sources` |
 | `services.list(vault_id)`, `services.iterate(vault_id)` (never a value) | `GET /v2/vaults/:id/services` |
@@ -256,39 +257,34 @@ These show in the dashboard and in the activity list. None of them decides what 
 - The client must be able to send `Authorization: Bearer`. One that can only send its key in another header, such as `x-api-key`, cannot use this.
 - A host the session has no service for is refused. See [What the gateway says](#what-the-gateway-says).
 
-## An agent that asks for a session, with no key
+## An agent with no key signs up
 
-Your code holds no managing key and no token here. It asks for a session, and a person approves it in the dashboard and picks the vault, the services and the end. It is what `onecli connect` does.
+An agent with no account and no key signs up. It gets a key at once, and a person claims it into their organization. It is what `onecli signup` does.
 
 ```python
 from onecli import OneCLI
 
-request = OneCLI.request_session(name="research-bot", runtime="linux", kind="claude")
-print(f"Open {request.verification_url}")
-print(
-    f"The page shows a code. It must be {request.user_code}: "
-    "if it shows another, they should not go on."
-)
+started = OneCLI.signup(computer="agent", name="research-bot", services=["github"])
+save_key(started.key)  # shown once: keep it now, somewhere safe
+print(f"Open {started.claim_url} and check that the page shows {started.code}.")
 
-session = request.wait()  # polls until your person decides
-save_token(session.token)  # shown once: keep it now, somewhere safe
-
-sandbox = Sandbox.create(env=session.env, allowed_hosts=session.allow_hosts)
-sandbox.exec(session.setup_command)
+with OneCLI.identity(auth_key=started.key) as me:
+    signup = me.signups.me()  # signup.status: unclaimed, then claimed
+    if signup.replace_key:
+        # The person chose the other kind of key: swap it once, and drop the old one.
+        save_key(me.signups.replace_key().key)
 ```
 
-- Your person opens `verification_url`, signs in, checks that the page shows `user_code` (or types it, if they opened the page without the link), picks a vault and its services, and approves. What the session may use is their choice.
-- A request lasts 15 minutes (`expires_at`). `wait()` polls every `interval` seconds, as the server asks, slows down when the server says so, and stops by itself after the request ends.
-- `wait()` raises `OneCLIApiError` with `code` `access_denied` when your person says no, and `expired_token` when the request is over: start a new one. When the server no longer has the request (a computer that slept past its end), it raises a `OneCLIError` that says so, from the server's answer. After any other error, call `wait()` again. With `AsyncOneCLI`, `await AsyncOneCLI.request_session(...)` and `await request.wait()`, and cancel the task to stop waiting.
-- The answer is an `AgentSession`, as [above](#what-the-session-gives-you). `session.end()` ends it with its own token.
-- `request_session` is sent once, and again only when the server was too busy to start it (429): a second try could start a second request. The server limits how many requests one address can start, and its 429 says when to try again.
-- Neither `repr()`, `str()`, `vars()` nor a pickle shows the poll token of a request or the token of the session.
-- Two `wait()` calls at once make one poll: the second waits for the first. After a failure it tries again itself, as a session's `end()` does. The Node SDK's second call shares the first one's failure.
-- Next time, start from the saved token, as below.
+- `computer` says what the agent runs on. `"person"`: a person's computer, and the key is a device key (`oc_device_...`). `"agent"`: a computer of its own, and the key is a machine's auth key (`oc_auth_...`).
+- Until it is claimed, the key starts agent sessions that reach the test key's host only, and an unclaimed sign-up is deleted after 7 days. When a person claims, the same key works in their organization.
+- The person picks what the key becomes: a device or a machine. When they pick the other kind than `computer` said, `signups.me().replace_key` is true. Call `signups.replace_key()` once with the old key: it answers the new one, and the old one stops working.
+- `name`, `kind` and `services` are what the person sees. `services` takes app ids (`github`) or hosts (`api.stripe.com`); a name that is neither comes back in `unknown_services`. `email` binds the claim to your person's address, only if they gave it to you. `use_only=True` asks that the key never manage OneCLI.
+- `signup` and `replace_key` are sent once, and again only when the server was too busy (429): a second try could make a second sign-up, or lose the new key.
+- Neither `repr()`, `str()`, `vars()` nor a pickle shows the key or the claim link. With `AsyncOneCLI`, `await AsyncOneCLI.signup(...)`.
 
 ## A token you already hold
 
-For a session's token you have already, from a request, `agent_sessions.create` or the dashboard:
+For a session's token you have already, from `agent_sessions.create` or the dashboard:
 
 ```python
 with OneCLI.agent_session(token=saved_token) as me:
@@ -314,6 +310,9 @@ with OneCLI.agent_session() as me:
     for service in me.iterate_services():  # onecli services
         print(service.name, service.hosts, service.allows, service.state)
     verdict = me.check("POST", "https://api.stripe.com/v1/charges")  # onecli check
+    asked = me.request_service("gmail")  # onecli request
+    if not asked.ready:
+        print(asked.line)  # Tap to add Gmail: https://...
     # verdict.decision: allowed | blocked | needs_approval | no_service | destination_refused | unknown
 
     settings = me.sandbox()  # env, setup_command and allow_hosts, for a sandbox you start
@@ -324,11 +323,12 @@ with OneCLI.agent_session() as me:
 | --- | --- |
 | `status()` | The session: its name, its vault, when it ends, where its gateway is. |
 | `services(limit=, cursor=)`, `iterate_services()` | The services the session was given, with what each allows. Never a value. |
-| `check(method, url)` | What the gateway would decide for one call, with nothing sent. `no_service` with `code="not_in_session"` means the vault has a service for the host that the session was not given: `service.id` names it, and a person can add it to the session. With `code="permission_not_set"` or `"permission_never"` the session has the service and the vault withholds its credential: the call would go out with none, there is nothing to ask for, and only a person can change the permission. |
+| `check(method, url)`, `check(service=)` | What the gateway would decide for one call, or for a service (an app id or a host), with nothing sent. `url` is the link a person opens to fix it, and `app` the app it is for. `no_service` with `code="not_in_session"` means the vault has a service for the host that the session was not given: `service.id` names it, and a person can add it to the session. With `code="permission_not_set"` or `"permission_never"` the session has the service and the vault withholds its credential: the call would go out with none, there is nothing to ask for, and only a person can change the permission. |
+| `request_service(name)` | Asks for a service by app id (`gmail`) or host. `ready` is true when the session has it. If not, `line` is the one line to send your person, `Tap to add Gmail: <url>`. Nothing waits: once they add it, the same calls work. |
 | `sandbox(home=)` | See [A token you already hold](#a-token-you-already-hold). |
 | `end()` | Ends the session. Its token stops working at once for new requests. A connection already open stops on its next request. Everything else the session has open is closed: a response still streaming, a WebSocket, a tunnel, a database connection. Closing starts within 10 seconds, or within 70 seconds if the gateway could not be told. A response still streaming arrives broken, not whole. One that ends within a second of starting may still arrive whole. A database statement in flight is cancelled. Safe to call twice. |
 
-`AsyncOneCLI.agent_session()` gives the same with `await`. A session has the services and the end date it was given, and it cannot ask for more. When it lacks a service, or its time runs out, tell its person: they can add the service on the session's page, or start a new session.
+`AsyncOneCLI.agent_session()` gives the same with `await`. A session cannot give itself a service or more time. When it lacks a service, `request_service` gives the line to send its person. When its time runs out, they start a new session.
 
 ## What the gateway says
 
@@ -346,20 +346,20 @@ if not response.is_success:
         pass  # not the gateway's: the API's own error
     elif refused["error"] == "not_in_session":
         # The vault has a service for this host, and the session was not given it.
-        print(f"A person can add it here: {refused['manage_url']}")
+        print(f"A person can add it here: {refused['url']}")
     elif refused["error"] == "no_service":
         # The vault has nothing for this host. A person can add it.
-        print(refused.get("connect_url") or refused.get("secret_url"))
+        print(refused.get("url"))
     elif refused["error"] == "multiple_services":
         ...  # Send it again with {SERVICE_ID_HEADER: refused["services"][0]["id"]}
 ```
 
 | Code | Means |
 | --- | --- |
-| `not_in_session` | The vault has a service for this host, and the session does not include it. Carries `service_id` and `manage_url`, where a person can add it. |
-| `permission_not_set` | The session includes a service for this host, but the vault has set no permission for it, so the call went out without its credential. Carries `service_id` and `manage_url`, where a person sets it. |
-| `permission_never` | The session includes a service for this host, but the vault is set to never give it to agents, so the call went out without its credential. Carries `service_id` and `manage_url`. Only a person can change that. When a tool of the service is set above never, that tool still works (a tool at ask waits for your person), and every other call to the service is refused with 403 `blocked_by_policy`. |
-| `no_service` | The vault has nothing for this host. Carries `connect_url` (a known app) or `secret_url` (any other host), where a person can add it. |
+| `not_in_session` | The vault has a service for this host, and the session does not include it. Carries `service_id` and `url`, where a person can add it. |
+| `permission_not_set` | The session includes a service for this host, but the vault has set no permission for it, so the call went out without its credential. Carries `service_id` and `url`, where a person sets it. |
+| `permission_never` | The session includes a service for this host, but the vault is set to never give it to agents, so the call went out without its credential. Carries `service_id` and `url`. Only a person can change that. When a tool of the service is set above never, that tool still works (a tool at ask waits for your person), and every other call to the service is refused with 403 `blocked_by_policy`. |
+| `no_service` | The vault has nothing for this host. Carries `url`, where a person can add it: they connect a known app, or add a key for any other host. |
 | `multiple_services` | More than one service of the session serves the call. Send it again with the `x-onecli-service-id` header (`SERVICE_ID_HEADER`). |
 | `service_not_found`, `service_host_mismatch`, `service_needs_reconnect` | The named service is not the session's for this host (pick from `services`, and when that list is empty send the call without the header), the call went to another host than the service is bound to, or the app must be signed in again. |
 | `unauthenticated` | No token, or one that does not work: also a new connection of a session that is paused, ended or expired. |
@@ -403,7 +403,7 @@ Ids, and the one value a call is about (a key's new value, a version), come firs
 | `machines.create(vault_id, name=, description=)` | `POST /v2/vaults/:id/machines` |
 | `machines.get(id)`, `machines.update(id, name=, description=, paused=)`, `machines.delete(id)` | `/v2/machines/:id` |
 | `auth_keys.list(machine_id, limit=, cursor=)`, `auth_keys.iterate(machine_id)` (never the key itself) | `GET /v2/machines/:id/auth-keys` |
-| `auth_keys.create(machine_id, name=, expires_in_days=)` (the key is shown once) | `POST /v2/machines/:id/auth-keys` |
+| `auth_keys.create(machine_id, name=)` (the key is shown once) | `POST /v2/machines/:id/auth-keys` |
 | `auth_keys.revoke(machine_id, key_id, end_sessions=)` | `DELETE /v2/machines/:id/auth-keys/:keyId` |
 | `keys.list()`, `keys.iterate()`, `keys.get(id)`, `keys.revoke(id, revoke_auth_keys=)` (a key cannot make a key) | `/v2/keys` |
 | `org_rules.list()`, `.get(id)`, `.create(name=, action=, ...)`, `.update(id, ...)`, `.delete(id)` | `/v2/org/rules` |
@@ -428,13 +428,13 @@ A key has `manage`, `approve` or both. For code that only starts sessions there 
 ```python
 machine = onecli.machines.create(vault.id, name="nightly-ci")
 
-auth_key = onecli.auth_keys.create(machine.id, name="runner", expires_in_days=30)
+auth_key = onecli.auth_keys.create(machine.id, name="runner")
 save_to_your_secret_store(
     "ONECLI_AUTH_KEY", auth_key.key
 )  # shown once, here: it cannot be read again
 ```
 
-- `auth_key.key` is the key itself. `repr(auth_key)` shows `'[redacted]'` for it, `str(auth_key)` is `CreatedAuthKey(<id>)`, and it cannot be pickled, as a session cannot. The Node SDK's `JSON.stringify` of one shows `[redacted]`: Python has no such print of an object, so there is nothing to match. `auth_key.expires_at` is when it ends, as the server set it.
+- `auth_key.key` is the key itself. `repr(auth_key)` shows `'[redacted]'` for it, `str(auth_key)` is `CreatedAuthKey(<id>)`, and it cannot be pickled, as a session cannot. The Node SDK's `JSON.stringify` of one shows `[redacted]`: Python has no such print of an object, so there is nothing to match. `auth_key.expires_at` is `None`: an auth key has no end date, and stops by itself after 90 days unused.
 - **Replace a key with no gap.** A machine may hold several live auth keys: make the new one, switch your code to it, then `auth_keys.revoke(machine.id, old_key_id)`.
 - `auth_keys.revoke` leaves the sessions the key started running. `end_sessions=True` ends them too.
 - `machines.update(id, paused=True)` refuses the machine's auth keys and pauses its sessions at once. `paused=False` brings back the same keys and the sessions that are not over. `machines.delete(id)` revokes its keys and ends its sessions for good.
@@ -480,7 +480,7 @@ A call that failed is tried again only when that cannot do its work twice.
 | --- | --- |
 | Reads, `PUT` and `DELETE` | no answer (network, timeout), 429, 502, 503, 504 |
 | Creates that take an `Idempotency-Key`: `vaults.create`, `services.create`, `services.restore`, `services.restore_version`, `machines.create`, `org_rules.create` | The same. The SDK sends the key itself, one key for every try of a call. |
-| Every other call: `agent_sessions.create`, `auth_keys.create`, `request_session` and its poll, the session's `check`, a rename or another `PATCH` | 429 only, where the limiter answered before the call ran. These send no `Idempotency-Key`: the server refuses one. After a lost answer the call may have run, and a second run could start a second session or make a second auth key. |
+| Every other call: `agent_sessions.create`, `auth_keys.create`, `OneCLI.signup`, `signups.replace_key`, the session's `check`, a rename or another `PATCH` | 429 only, where the limiter answered before the call ran. These send no `Idempotency-Key`: the server refuses one. After a lost answer the call may have run, and a second run could start a second session or make a second auth key. |
 
 **Do not write a retry of your own around `agent_sessions.create`.** It shows a token once, so the server cannot give the first answer again. When it fails with no answer (a timeout, a dropped connection), a session may have started whose token nobody holds. List the live sessions (`agent_sessions.list(vault=..., q=name, status="live")`), end the stray one with `agent_sessions.end(id)`, and only then start again. Give each session a `name` you can find it by. Its `last_used_at` is `None`: nobody has used its token. Another session may have the same name, so starting again while the stray one lives is not refused: end the stray one first.
 
@@ -501,7 +501,7 @@ with OneCLI(max_retries=3, on_response=log) as onecli:
 - `max_retries` (default 2, at most 10) is how many more tries a call gets. `0` turns retries off.
 - `timeout` (default 10) is the seconds one try may take. A whole call never takes longer than `timeout` times `max_retries + 1`, the waits between tries included. That bound is exact for `AsyncOneCLI`. `OneCLI` has no timer to stop a try: `timeout` bounds each step of it (connecting, sending, each read), and the whole body's read, so a slow connect followed by a slow answer can take one try to about twice `timeout`.
 - The wait before the next try is random: up to half a second, then up to 1, 2, 4 and at most 8 seconds. When the server sends `Retry-After`, the SDK waits that long if it fits in the call's time. If it does not fit, the call fails at once and the error carries `retry_after`.
-- Every method of every part takes `timeout=` and `max_retries=` (`OneCLI.request_session` takes them as settings, as a client does, and its `wait()` takes neither).
+- Every method of every part takes `timeout=` and `max_retries=` (`OneCLI.signup` takes them as settings, as a client does).
 - To stop an `AsyncOneCLI` call at once, cancel it the usual way: cancel its task, or run it in `asyncio.timeout()` or an anyio cancel scope. It stops during a wait too, and nothing is left open. This is the Node SDK's `signal`.
 - `idempotency_key=` on a create makes two calls count as one: `vaults.create(name=..., idempotency_key=...)` with the same key gives the first answer again for 24 hours. A key is 1 to 255 letters, digits or signs, with no space.
 - `on_response` is called after every try with a `ResponseInfo`: `method`, `path`, `status`, `request_id`, `attempt` and `duration_ms`, never a header or a body. `status` is `None` for a try that got no answer, so a retry is never silent. Use it to log request ids. Errors carry `request_id` too. What it raises is ignored.
@@ -516,7 +516,7 @@ with OneCLI(max_retries=3, on_response=log) as onecli:
 | `ONECLI_AUTH_KEY` | identity part, when `auth_key` is not given |
 | `ONECLI_AGENT_TOKEN` | the session's own part, when `token` is not given |
 | `ONECLI_URL` | every part (default `https://api.onecli.sh`) |
-| `ONECLI_API_HOST` | the identity part, the session's own part and `OneCLI.request_session`, when `url` and `ONECLI_URL` are not given |
+| `ONECLI_API_HOST` | the identity part, the session's own part and `OneCLI.signup`, when `url` and `ONECLI_URL` are not given |
 
 Each part reads only its own key variable: the owner part never reads `ONECLI_AUTH_KEY`, and the identity part never reads `ONECLI_API_KEY`.
 
@@ -528,7 +528,7 @@ A setting given as an argument wins, an empty string too, as in the Node SDK. An
 
 ## Errors
 
-Every error the package raises is a `OneCLIError`, so one `except OneCLIError` catches them all. A call the server answered with a failure raises `OneCLIApiError`, with `status_code`, `code` (for example `not_found`), `reason`, `details`, `request_id` and `retry_after`. A 2xx answer that cannot be read raises its parent `OneCLIRequestError`, with `url` and `status_code`. A network failure, a wrong or missing key and a refused argument raise a plain `OneCLIError` before or without an answer. Messages never contain a key, an auth key, a session's token or a proxy address with a token in it, and an error from a network failure does not chain the underlying error, which could show one. A call that starts or makes something that is shown once (`agent_sessions.create`, `auth_keys.create`, `OneCLI.request_session`, `wait()`) is sent once. When no answer comes its error also says the call may have run, and how to find and end or revoke what it made.
+Every error the package raises is a `OneCLIError`, so one `except OneCLIError` catches them all. A call the server answered with a failure raises `OneCLIApiError`, with `status_code`, `code` (for example `not_found`), `reason`, `details`, `request_id` and `retry_after`. A 2xx answer that cannot be read raises its parent `OneCLIRequestError`, with `url` and `status_code`. A network failure, a wrong or missing key and a refused argument raise a plain `OneCLIError` before or without an answer. Messages never contain a key, an auth key, a session's token or a proxy address with a token in it, and an error from a network failure does not chain the underlying error, which could show one. A call that starts or makes something that is shown once (`agent_sessions.create`, `auth_keys.create`, `OneCLI.signup`, `signups.replace_key`) is sent once. When no answer comes its error also says the call may have run, and how to find and end or revoke what it made.
 
 ```python
 from onecli import OneCLIApiError

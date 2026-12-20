@@ -503,8 +503,10 @@ def test_makes_a_machine_and_an_auth_key_starts_a_session_with_it_and_a_revoked_
         assert (identity.paused, identity.auth_key_count) == (False, 0)
         assert [i.id for i in oc.machines.list(vault.id).data] == [identity.id]
 
-        auth_key = oc.auth_keys.create(identity.id, name=f"{made.tag}-key", expires_in_days=1)
+        auth_key = oc.auth_keys.create(identity.id, name=f"{made.tag}-key")
         assert type(auth_key) is CreatedAuthKey
+        # An auth key has no end: it stops only after 90 days unused.
+        assert auth_key.expires_at is None
         assert auth_key.key not in f"{auth_key!r} {auth_key}"
         # The list never shows the key itself.
         listed = oc.auth_keys.list(identity.id).data

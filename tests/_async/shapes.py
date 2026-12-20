@@ -26,11 +26,12 @@ from typing import TYPE_CHECKING, Literal, assert_type
 
 from onecli import (
     AsyncAgentSession,
-    AsyncAgentSessionRequest,
     AsyncAgentSessions,
     AsyncOneCLI,
     AsyncSandboxSession,
     CreatedAuthKey,
+    SignupKey,
+    StartedSignup,
 )
 from onecli.types import (
     AgentSessionDetails,
@@ -41,6 +42,10 @@ from onecli.types import (
     OwnService,
     Page,
     Service,
+    ServiceRequest,
+    SessionCheck,
+    SessionCheckUnknown,
+    Signup,
     Source,
     SourceCheck,
     SourceDetails,
@@ -181,27 +186,31 @@ async def sandbox_members(session: AsyncAgentSession) -> None:
     del base_url, end
 
 
-async def request_and_sandbox(me: AsyncOneCLIAgentSession) -> None:
-    """A session request answers a started session. A token you hold answers a sandbox session."""
-    request = await AsyncOneCLI.request_session(
-        name="bot", runtime="linux", kind="claude", home="/tmp/x"
-    )
-    assert_type(request, AsyncAgentSessionRequest)
-    assert_type(request.user_code, str)
-    assert_type(request.interval, int)
-    assert_type(await request.wait(), AsyncAgentSession)
+async def signup_and_sandbox(me: AsyncOneCLIAgentSession) -> None:
+    """A sign-up answers its key once. A token you hold answers a sandbox session."""
+    signed = await AsyncOneCLI.signup(computer="agent", name="bot", services=["github"])
+    assert_type(signed, StartedSignup)
+    assert_type(signed.key, str)
+    assert_type(signed.claim_url, str)
+    held_by = AsyncOneCLI.identity(auth_key=signed.key)
+    assert_type(await held_by.signups.me(), Signup)
+    assert_type(await held_by.signups.replace_key(), SignupKey)
+    # What the agent runs on is one of two words, and it is never left out.
+    await AsyncOneCLI.signup(computer="server")  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-argument-type]
+    await AsyncOneCLI.signup()  # pyright: ignore[reportCallIssue]  # ty: ignore[missing-argument]
+    # Options are never positional.
+    await AsyncOneCLI.signup("agent")  # pyright: ignore[reportCallIssue]  # ty: ignore[too-many-positional-arguments, missing-argument]
+    asked = await me.request_service("gmail")
+    assert_type(asked, ServiceRequest)
+    assert_type(asked.line, str | None)
+    assert_type(await me.check(service="gmail"), SessionCheck | SessionCheckUnknown)
+    # A service is asked about alone, never with a call.
+    await me.check("GET", "https://a", service="gmail")  # pyright: ignore[reportCallIssue]  # ty: ignore[no-matching-overload]
     held = await me.sandbox(home="/tmp/x", timeout=5, max_retries=1)
     assert_type(held, AsyncSandboxSession)
     # A session you were handed is not yours to end by leaving a scope.
     async with held:  # pyright: ignore[reportGeneralTypeIssues]  # ty: ignore[invalid-context-manager]
         pass
-    # The person who approves picks the vault and the services, not the request.
-    await AsyncOneCLI.request_session(vault_id="v1")  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
-    await AsyncOneCLI.request_session(services="all")  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
-    # A request takes no token: it is how a place gets one.
-    await AsyncOneCLI.request_session(token="x")  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
-    # Options are never positional.
-    await AsyncOneCLI.request_session("bot")  # pyright: ignore[reportCallIssue]  # ty: ignore[too-many-positional-arguments]
     # The session agent_sessions.create answers is a sandbox session too.
     started: AsyncSandboxSession = await AsyncOneCLI(key="k").agent_sessions.create(
         vault_id="v1", services="all"
@@ -225,10 +234,12 @@ async def machines_and_auth_keys(onecli: AsyncOneCLI) -> None:
 
     keys = onecli.auth_keys
     assert_type(await keys.list("d1"), Page[AuthKey])
-    made = await keys.create("d1", name="runner", expires_in_days=30)
+    made = await keys.create("d1", name="runner")
     assert_type(made, CreatedAuthKey)
     assert_type(made.key, str)
-    assert_type(made.expires_at, str)
+    assert_type(made.expires_at, str | None)
+    # An auth key has no end date to pick.
+    await keys.create("d1", name="runner", expires_in_days=30)  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
     assert_type(await keys.revoke("d1", "k1", end_sessions=True), None)
     # The call is sent once, so it takes no key that would let it be sent again.
     await keys.create("d1", name="runner", idempotency_key="k")  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]

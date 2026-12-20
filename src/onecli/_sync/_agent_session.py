@@ -3,7 +3,7 @@
 
 ``SandboxSession`` is what ``OneCLIAgentSession.sandbox()`` answers.
 ``AgentSession`` is a session that was just started, with its token shown
-once: what ``agent_sessions.create`` and ``AgentSessionRequest.wait()`` answer.
+once: what ``agent_sessions.create`` answers.
 """
 
 from __future__ import annotations

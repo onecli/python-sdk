@@ -50,7 +50,9 @@ def test_me_answers_the_identity_its_organization_and_the_calling_auth_key(
     assert me.identity.kind == "machine"
     assert isinstance(me.identity.vault_id, str)
     assert isinstance(me.organization.id, str)
-    assert datetime.fromisoformat(me.key.expires_at) > datetime.now(UTC)
+    # None: the key has no end and stops only after 90 days unused.
+    ends = me.key.expires_at
+    assert ends is None or datetime.fromisoformat(ends) > datetime.now(UTC)
     assert AUTH_KEY not in f"{me!r} {me.model_dump_json()}"
 
 

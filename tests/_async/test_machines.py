@@ -334,28 +334,21 @@ class TestAuthKeys:
             "GET /v2/machines/idn_1/auth-keys?cursor=c2",
         ]
 
-    async def test_create_answers_the_key_once_with_its_end_date_as_the_server_set_it(
+    async def test_create_sends_only_the_name_and_answers_the_key_once_with_no_end(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        calls = record(monkeypatch, in_order(json_answer(201, CREATED)))
-        made = await owner().auth_keys.create("idn_1", name="runner", expires_in_days=30)
+        calls = record(monkeypatch, in_order(json_answer(201, {**CREATED, "expiresAt": None})))
+        made = await owner().auth_keys.create("idn_1", name="runner")
         assert type(made) is CreatedAuthKey
         assert made.key == AUTH_KEY
         assert (made.id, made.name, made.created_at, made.expires_at, made.last_used_at) == (
             "ak_1",
             "runner",
             "2026-12-07T12:00:00.000Z",
-            "2027-03-07T12:00:00.000Z",
+            None,
             None,
         )
         assert lines(calls) == ["POST /v2/machines/idn_1/auth-keys"]
-        assert calls[0].body == {"name": "runner", "expiresInDays": 30}
-
-    async def test_create_sends_the_body_as_given_with_no_days_the_server_gives_90(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        calls = record(monkeypatch, in_order(json_answer(201, CREATED)))
-        await owner().auth_keys.create("idn_1", name="runner")
         assert calls[0].body == {"name": "runner"}
 
     async def test_the_created_key_shows_in_no_print_of_the_object_only_in_its_key(
@@ -387,7 +380,7 @@ class TestAuthKeys:
         # An answer read loosely can lack a field: nothing here raises for one.
         # The key is never one of them: ``auth_keys.create`` refuses such an answer.
         empty = CreatedAuthKey(object())
-        assert (empty.id, empty.name, empty.expires_at, empty.last_used_at) == ("", "", "", None)
+        assert (empty.id, empty.name, empty.expires_at, empty.last_used_at) == ("", "", None, None)
         assert str(empty) == "CreatedAuthKey()"
 
     @pytest.mark.parametrize(
@@ -567,7 +560,9 @@ class TestTheIdentityPart:
             return sorted(name for name in dir(target) if not name.startswith("_"))
 
         own = identity_part()
-        assert public(own) == sorted(["aclose", "agent_sessions", "me", "services", "vaults"])
+        assert public(own) == sorted(
+            ["aclose", "agent_sessions", "me", "services", "signups", "vaults"]
+        )
         assert type(own.vaults) is AsyncVaultReads
         assert public(own.vaults) == [
             "get",

@@ -79,14 +79,14 @@ class TestParseGatewayError:
                 "does not include it.",
                 "provider": "gmail",
                 "service_id": "svc_1",
-                "manage_url": f"{DASH}/v/vlt_1?session=ses_1",
+                "url": f"{DASH}/v/vlt_1?session=ses_1",
             }
         )
         assert parsed is not None
         assert parsed["error"] == "not_in_session"
         if parsed["error"] == "not_in_session":
             assert parsed["service_id"] == "svc_1"
-            assert parsed["manage_url"].endswith("?session=ses_1")
+            assert parsed["url"].endswith("?session=ses_1")
 
     def test_narrows_permission_not_set_with_the_page_where_it_is_set(self) -> None:
         manage = f"{DASH}/v/vlt_1?service=svc_1"
@@ -97,13 +97,13 @@ class TestParseGatewayError:
                 f"is not set. Ask your person to set it: {manage}",
                 "provider": "gmail",
                 "service_id": "svc_1",
-                "manage_url": manage,
+                "url": manage,
             }
         )
         assert parsed is not None
         assert parsed["error"] == "permission_not_set"
         if parsed["error"] == "permission_not_set":
-            assert (parsed["service_id"], parsed["manage_url"]) == ("svc_1", manage)
+            assert (parsed["service_id"], parsed["url"]) == ("svc_1", manage)
 
     def test_narrows_permission_never_which_is_not_a_block(self) -> None:
         manage = f"{DASH}/v/vlt_1?service=svc_1"
@@ -114,17 +114,17 @@ class TestParseGatewayError:
             f"change that: {manage}",
             "provider": "gmail",
             "service_id": "svc_1",
-            "manage_url": manage,
+            "url": manage,
         }
         parsed = parse_gateway_error(body)
         assert parsed is not None
         assert parsed["error"] == "permission_never"
         if parsed["error"] == "permission_never":
-            assert (parsed["service_id"], parsed["manage_url"]) == ("svc_1", manage)
+            assert (parsed["service_id"], parsed["url"]) == ("svc_1", manage)
         assert dict(parsed) == body
 
     def test_the_two_withheld_codes_have_the_same_five_fields(self) -> None:
-        fields = {"error", "message", "provider", "service_id", "manage_url"}
+        fields = {"error", "message", "provider", "service_id", "url"}
         assert set(typing.get_type_hints(PermissionNotSetError)) == fields
         assert set(typing.get_type_hints(PermissionNeverError)) == fields
 
@@ -136,7 +136,7 @@ class TestParseGatewayError:
                 "rule_name": "No deletes",
                 "method": "DELETE",
                 "path": "/gmail/v1/users/me/messages/abc",
-                "dashboard_url": "https://app.onecli.sh/v/vlt_1?session=ses_1",
+                "url": "https://app.onecli.sh/v/vlt_1?session=ses_1",
             }
         )
         assert named is not None
@@ -148,7 +148,7 @@ class TestParseGatewayError:
                 "method": "POST",
                 "host": "api.stripe.com",
                 "path": "/v1/charges",
-                "dashboard_url": "https://app.onecli.sh/v/vlt_1?session=ses_1",
+                "url": "https://app.onecli.sh/v/vlt_1?session=ses_1",
             }
         )
         assert unnamed is not None
@@ -161,7 +161,7 @@ class TestParseGatewayError:
                 "message": "Gmail is not in this agent session's vault.",
                 "provider": "gmail",
                 "hostname": "gmail.googleapis.com",
-                "connect_url": f"{DASH}/v/vlt_1?add=gmail",
+                "url": f"{DASH}/v/vlt_1?add=gmail",
             }
         )
         host = parse_gateway_error(
@@ -170,14 +170,14 @@ class TestParseGatewayError:
                 "message": "Nothing in this agent session's vault serves api.stripe.com.",
                 "hostname": "api.stripe.com",
                 "path": "/v1/charges",
-                "secret_url": f"{DASH}/v/vlt_1?add=api%2Estripe%2Ecom",
+                "url": f"{DASH}/v/vlt_1?add=api%2Estripe%2Ecom",
             }
         )
         assert app is not None
         assert host is not None
         assert app["error"] == "no_service"
         if app["error"] == "no_service" and host["error"] == "no_service":
-            assert "secret_url" not in app
+            assert app.get("url") == f"{DASH}/v/vlt_1?add=gmail"
             assert "provider" not in host
 
     def test_rejects_the_management_api_error_envelope(self) -> None:
@@ -227,7 +227,7 @@ REST: list[dict[str, object]] = [
         "message": "The Gmail service (Work) has expired and must be reconnected.",
         "provider": "gmail",
         "service_id": "svc_1",
-        "connect_url": f"{DASH}/v/vlt_1?reconnect=svc_1",
+        "url": f"{DASH}/v/vlt_1?reconnect=svc_1",
     },
     {
         "error": "github_org_access_required",
@@ -235,7 +235,7 @@ REST: list[dict[str, object]] = [
         "provider": "github",
         "org": "acme",
         "reason": "approval_required",
-        "connect_url": f"{DASH}/v/vlt_1?add=github&org_access=acme",
+        "url": f"{DASH}/v/vlt_1?add=github&org_access=acme",
     },
     {
         "error": "cleartext_refused",
@@ -361,13 +361,13 @@ class TestTheRestOfTheGatewaysCodes:
                 f"Ask the user to re-enter the key: {manage}",
                 "provider": "api.example.com",
                 "service_id": "svc_1",
-                "manage_url": manage,
+                "url": manage,
             }
         )
         assert parsed is not None
         assert parsed["error"] == "credential_unavailable"
         if parsed["error"] == "credential_unavailable":
-            assert parsed["manage_url"] == manage
+            assert parsed["url"] == manage
             assert parsed["service_id"] == "svc_1"
             assert parsed["provider"] == "api.example.com"
 

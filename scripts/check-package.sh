@@ -219,7 +219,6 @@ from typing import Literal
 
 from onecli import (
     AgentSession,
-    AgentSessionRequest,
     AgentSessions,
     AsyncAgentSession,
     AsyncOneCLI,
@@ -231,6 +230,8 @@ from onecli import (
     OneCLIIdentity,
     ResponseInfo,
     SandboxSession,
+    SignupKey,
+    StartedSignup,
 )
 from onecli.gateway import SERVICE_ID_HEADER, GatewayError, parse_gateway_error
 from onecli.types import AgentSessionDetails, Machine, Page, Service, Vault
@@ -248,6 +249,9 @@ def run(key: str, token: str) -> list[str]:
         me: OneCLIAgentSession = OneCLI.agent_session(token=token)
         with me:
             vault_id = me.status().vault.id
+            asked = me.request_service("gmail")
+            if not asked.ready and asked.line is not None:
+                print(asked.line)
         try:
             onecli.health()
         except OneCLIApiError as error:
@@ -287,7 +291,7 @@ def make_auth_key(key: str) -> str:
         sessions: AgentSessions = onecli.agent_sessions
         sessions.list(identity="idn_1")
         identity: Machine = onecli.machines.create("v1", name="nightly-ci")
-        made: CreatedAuthKey = onecli.auth_keys.create(identity.id, name="runner", expires_in_days=30)
+        made: CreatedAuthKey = onecli.auth_keys.create(identity.id, name="runner")
         onecli.auth_keys.revoke(identity.id, made.id, end_sessions=True)
         onecli.keys.revoke("k1", revoke_auth_keys=True)
         return made.key
@@ -304,7 +308,7 @@ def start_as_identity(auth_key: str) -> list[str]:
         own = me.me()
         vaults = [vault.id for vault in me.vaults.iterate()]
         services = [service.id for service in me.services.list(vaults[0]).data]
-        return [same.id, own.identity.id, own.key.expires_at, *vaults, *services]
+        return [same.id, own.identity.id, own.key.expires_at or "", *vaults, *services]
 
 
 async def start_as_identity_async(auth_key: str) -> str:
@@ -315,11 +319,13 @@ async def start_as_identity_async(auth_key: str) -> str:
         return session.id + (await me.me()).organization.id
 
 
-def ask() -> str:
-    request: AgentSessionRequest = OneCLI.request_session(name="ci", runtime="docker")
-    session: AgentSession = request.wait()
-    session.end()
-    return session.id
+def sign_up() -> str:
+    started: StartedSignup = OneCLI.signup(computer="agent", name="ci", services=["github"])
+    with OneCLI.identity(auth_key=started.key) as me:
+        if me.signups.me().replace_key:
+            replaced: SignupKey = me.signups.replace_key()
+            return replaced.key
+    return started.claim_url + started.code
 
 
 async def run_async(key: str) -> str:
@@ -341,7 +347,7 @@ def gateway(body: object) -> str | None:
     if error["error"] == "multiple_services":
         return f"{SERVICE_ID_HEADER}: {error['services'][0]['id']}"
     if error["error"] == "not_in_session":
-        return error["manage_url"]
+        return error["url"]
     return error["message"]
 EOF
 

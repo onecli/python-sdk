@@ -31,7 +31,9 @@ from onecli.types import (
     ApprovalList,
     KeySourceWrite,
     NetworkTarget,
+    ServiceRequest,
     SessionCheck,
+    SessionCheckApp,
     SessionCheckUnknown,
 )
 from tests._async.recording import record, stub_client
@@ -158,7 +160,6 @@ class TestTheWrongKeyFailsAtOnce:
         ("key", "message"),
         [
             (TOKEN, r"OneCLI\.agent_session\(\)"),
-            ("oc_poll_abc", "managing key"),
             ("oc_scim_abc", "managing key"),
         ],
     )
@@ -186,7 +187,7 @@ class TestTheWrongKeyFailsAtOnce:
         assert calls == []
 
     @pytest.mark.parametrize(
-        "auth_key", [KEY, "some-other-word", "oc_" + "0123456789abcdef" * 4, "oc_poll_abc"]
+        "auth_key", [KEY, "some-other-word", "oc_" + "0123456789abcdef" * 4, "oc_scim_abc"]
     )
     def test_the_identity_part_refuses(
         self, monkeypatch: pytest.MonkeyPatch, auth_key: str
@@ -270,7 +271,7 @@ class TestTheWrongKeyFailsAtOnce:
             AsyncOneCLI.identity()
         assert calls == []
 
-    @pytest.mark.parametrize("token", [KEY, "anything", "oc_poll_abc"])
+    @pytest.mark.parametrize("token", [KEY, "anything", "oc_scim_abc"])
     def test_the_sessions_part_refuses(self, monkeypatch: pytest.MonkeyPatch, token: str) -> None:
         calls = record(monkeypatch)
         with pytest.raises(OneCLIError, match=r"OneCLI\(key=\.\.\.\)"):
@@ -353,7 +354,7 @@ class TestTheWrongKeyFailsAtOnce:
         with pytest.raises(OneCLIError, match=message):
             AsyncOneCLI.identity(auth_key=AUTH_KEY, url="")
         with pytest.raises(OneCLIError, match=message):
-            await AsyncOneCLI.request_session(url="")
+            await AsyncOneCLI.signup(computer="agent", url="")
         assert calls == []
 
     def test_keeps_a_url_with_a_path_and_drops_its_trailing_slashes(self) -> None:
@@ -1436,6 +1437,107 @@ class TestTheSessionsOwnPart:
     ) -> None:
         record(monkeypatch, in_order(json_answer(200, {"decision": "allowed"})))
         assert (await session().check("GET", url)).decision == "allowed"
+
+    async def test_check_asks_about_a_service_and_passes_the_link_and_the_app_on(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        answer = {
+            "decision": "no_service",
+            "service": None,
+            "rule": None,
+            "reason": "The vault has nothing for gmail.",
+            "code": None,
+            "url": "https://app.test/v/v1?add=gmail",
+            "app": {"id": "gmail", "name": "Gmail"},
+            "approveUrl": None,
+        }
+        calls = record(monkeypatch, in_order(json_answer(200, answer)))
+        found = await session().check(service="gmail")
+        assert calls[0].body == {"service": "gmail"}
+        assert isinstance(found, SessionCheck)
+        assert found.url == answer["url"]
+        assert found.app == SessionCheckApp(id="gmail", name="Gmail")
+        assert found.approve_url is None
+
+    async def test_check_passes_the_approval_link_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        answer = {
+            "decision": "needs_approval",
+            "service": None,
+            "rule": None,
+            "reason": "A person approves each call.",
+            "code": None,
+            "url": None,
+            "app": None,
+            "approveUrl": "https://app.test/approve/s1",
+        }
+        record(monkeypatch, in_order(json_answer(200, answer)))
+        found = await session().check("POST", "https://a/send")
+        assert found.decision == "needs_approval"
+        assert found.approve_url == "https://app.test/approve/s1"
+
+    @pytest.mark.parametrize(
+        "given",
+        [
+            {"method": "GET", "service": "gmail"},
+            {"url": "https://a", "service": "gmail"},
+            {"service_id": "svc_1", "service": "gmail"},
+            {"service": ""},
+            {"service": "s" * 254},
+        ],
+    )
+    async def test_check_refuses_a_bad_service_before_any_call(
+        self, monkeypatch: pytest.MonkeyPatch, given: dict[str, str]
+    ) -> None:
+        calls = record(monkeypatch)
+        with pytest.raises(OneCLIError, match=r"^check: "):
+            await session().check(**cast("Any", given))
+        assert calls == []
+
+    @pytest.mark.parametrize(
+        ("answer", "expected"),
+        [
+            (
+                {"decision": "allowed", "url": None, "app": {"id": "gmail", "name": "Gmail"}},
+                (True, None, None),
+            ),
+            # The session has it: a call only waits for a person's yes.
+            ({"decision": "needs_approval", "url": None, "app": None}, (True, None, None)),
+            (
+                {"decision": "no_service", "url": "https://app.test/a", "app": None},
+                (False, "https://app.test/a", "Tap to add gmail: https://app.test/a"),
+            ),
+            (
+                {
+                    "decision": "no_service",
+                    "url": "https://app.test/a",
+                    "app": {"id": "gmail", "name": "Gmail"},
+                },
+                (False, "https://app.test/a", "Tap to add Gmail: https://app.test/a"),
+            ),
+            # Nothing a person can do: no line to send.
+            ({"decision": "blocked", "url": None, "app": None}, (False, None, None)),
+        ],
+    )
+    async def test_request_service_answers_ready_or_the_line_for_the_person(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        answer: dict[str, object],
+        expected: tuple[bool, str | None, str | None],
+    ) -> None:
+        calls = record(monkeypatch, in_order(json_answer(200, answer)))
+        asked = await session().request_service("gmail")
+        assert calls[0].line == "POST /v2/agent-sessions/me/check"
+        assert calls[0].body == {"service": "gmail"}
+        assert (asked.ready, asked.url, asked.line) == expected
+        app = answer["app"]
+        assert asked.app == (None if app is None else SessionCheckApp.model_validate(app))
+
+    async def test_request_service_is_not_ready_with_no_line_when_the_server_cannot_tell(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        record(monkeypatch, in_order(json_answer(503, {"decision": "unknown"})))
+        asked = await session().request_service("api.stripe.com")
+        assert asked == ServiceRequest(ready=False, url=None, app=None, line=None)
 
     async def test_end_ends_the_session_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
         calls = record(monkeypatch, in_order(json_answer(204)))
