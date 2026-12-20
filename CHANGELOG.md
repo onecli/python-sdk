@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/onecli/python-sdk/compare/v0.9.1...v0.10.0) (2026-12-20)
+
+
+### Features
+
+* sign-up by whose computer, request_service and one url on gateway errors ([#25](https://github.com/onecli/python-sdk/issues/25)) ([e1e18ab](https://github.com/onecli/python-sdk/commit/e1e18ab1a807f3403efd59f446ad494ec58fe8cb))
+
 ## [0.9.1](https://github.com/onecli/python-sdk/compare/v0.9.0...v0.9.1) (2026-12-18)
 
 
