@@ -110,7 +110,9 @@ NAMES: dict[str, str] = {
     "AgentSessionDetails/properties/vault": "AgentSessionVault",
     "AgentSessionSummary/properties/vault": "AgentSessionVault",
     "StartedAgentSession/properties/vault": "AgentSessionVault",
-    "CollectedAgentSessionRequest/properties/vault": "AgentSessionVault",
+    "Signup/properties/identity": "SignupIdentity",
+    "StartedSignup/properties/identity": "SignupIdentity",
+    "ChangedSignup/properties/identity": "SignupIdentity",
 }
 
 # Schemas that get another name here, by their name in the spec. The SDK's own
@@ -121,6 +123,8 @@ RENAMES: dict[str, str] = {
     # Short names for what the session's own part answers, as in node-sdk.
     "AgentSessionCheck": "SessionCheck",
     "AgentSessionCheckRequest": "SessionCheckRequest",
+    "AgentSessionCheckCall": "SessionCheckCall",
+    "AgentSessionCheckService": "SessionCheckServiceRequest",
     "AgentSessionCheckUnknown": "SessionCheckUnknown",
     "AgentSessionGateway": "SessionGateway",
     "AgentSessionOwnService": "OwnService",
@@ -135,15 +139,14 @@ RENAMES: dict[str, str] = {
 # and are left out of model_dump() and model_dump_json(): read the attribute.
 # A model that only inherits such a field from another one here is fine too.
 SECRETS: dict[str, tuple[str, ...]] = {
-    "CollectedAgentSessionRequest": ("token",),
     "ConnectBitwarden": ("pairing_code",),
     "ConnectOnePassword": ("service_account_token",),
     "CreatedKey": ("key",),
     "NewAuthKey": ("key",),
+    "SignupKey": ("key",),
     "StartedAgentSession": ("token",),
-    "StartedAgentSessionRequest": ("poll_token",),
     # The claim link holds the claim token, and the code proves the claim.
-    "StartedSignup": ("claim_url", "code", "device_key"),
+    "StartedSignup": ("claim_url", "code", "key"),
 }
 
 # Every model's fields are resolved at import, so code that reads model_fields

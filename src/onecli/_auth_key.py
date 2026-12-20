@@ -21,8 +21,8 @@ class CreatedAuthKey:
     name: str
     created_at: str
     """ISO 8601."""
-    expires_at: str
-    """ISO 8601. When the key stops working. An auth key always ends."""
+    expires_at: str | None
+    """ISO 8601. When the key stops working. None: no end, but it stops after 90 days unused."""
     last_used_at: str | None
 
     def __init__(self, created: object) -> None:
@@ -31,7 +31,7 @@ class CreatedAuthKey:
         self.id = getattr(created, "id", "")
         self.name = getattr(created, "name", "")
         self.created_at = getattr(created, "created_at", "")
-        self.expires_at = getattr(created, "expires_at", "")
+        self.expires_at = getattr(created, "expires_at", None)
         self.last_used_at = getattr(created, "last_used_at", None)
         self._key = Secret(getattr(created, "key", ""))
 

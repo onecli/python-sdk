@@ -53,7 +53,7 @@ class TestRedact:
             "For a managing key use OneCLI(key=...)."
         )
         with pytest.raises(OneCLIError, match=r"needs a managing key \(oc_key_\.\.\.\)\.$"):
-            AsyncOneCLI(key="oc_poll_abc", url="https://api.test")
+            AsyncOneCLI(key="oc_scim_abc", url="https://api.test")
         with pytest.raises(OneCLIError, match=r"needs a managing key \(oc_key_\.\.\.\)\.$"):
             AsyncOneCLI(key="oc_auth_abcdefgh", url="https://api.test")
         for wrong in ("not-a-key", "oc_agent_abcdefgh"):
@@ -74,13 +74,12 @@ class TestRedact:
         )
 
     def test_the_list_of_prefixes_is_the_one_key_kind_reads(self) -> None:
-        # The same six kinds as node-sdk's TOKEN_PREFIXES, with Python's spelling.
+        # The same five kinds as node-sdk's TOKEN_PREFIXES, with Python's spelling.
         assert dict(TOKEN_PREFIXES) == {
             "managing": "oc_key_",
             "auth_key": "oc_auth_",
             "device": "oc_device_",
             "session": "oc_agent_",
-            "poll": "oc_poll_",
             "directory_sync": "oc_scim_",
         }
         assert all(key_kind(prefix + "x") == kind for kind, prefix in TOKEN_PREFIXES.items())
@@ -191,7 +190,7 @@ class TestRedact:
             ApiErrorDetail(field="x", issue="y", message="got [redacted]")
         ]
 
-    @pytest.mark.parametrize("key", ["oc_poll_abc", "oc_scim_abc", "oc_auth_abc"])
+    @pytest.mark.parametrize("key", ["oc_scim_abc", "oc_auth_abc"])
     def test_the_owner_part_refuses(self, key: str) -> None:
         with pytest.raises(OneCLIError, match="managing key"):
             AsyncOneCLI(key=key)
@@ -211,7 +210,6 @@ class TestRedact:
         ("oc_agent_x", "session"),
         ("oc_auth_x", "auth_key"),
         ("oc_device_x", "device"),
-        ("oc_poll_x", "poll"),
         ("oc_scim_x", "directory_sync"),
         ("oc_key_x", "managing"),
         # Anything else is sent as a key, an older API key too: the server says what it is.

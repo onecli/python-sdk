@@ -119,26 +119,6 @@ class AgentSessionDetails(Model):
     vault_id: Annotated[str, Field(alias="vaultId")]
 
 
-class AgentSessionRequest(Model):
-    expires_at: Annotated[str, Field(alias="expiresAt")]
-    """
-    ISO 8601.
-    """
-    id: str
-    kind: str | None
-    """
-    Which agent it says it is, in its own words. null: it did not say.
-    """
-    name: str | None
-    """
-    The name the agent asked for, in its own words: nothing checked it. null: it asked for none.
-    """
-    runtime: str | None
-    """
-    What the agent says it runs on, in its own words. null: it did not say.
-    """
-
-
 class AgentSessionSelf(Model):
     expires_at: Annotated[str | None, Field(alias="expiresAt")]
     """
@@ -452,45 +432,6 @@ class ApprovalRequestDetail(Model):
     text: str
 
 
-class ApproveAgentSessionRequest(Model):
-    """
-    Send at most one of expiresIn, expiresAt and noExpiry. None: the session runs for 1 hour.
-    """
-
-    expires_at: Annotated[str | None, Field(alias="expiresAt")] = None
-    """
-    ISO 8601. When the session stops. 5 minutes to 90 days ahead.
-    """
-    expires_in: Annotated[int | None, Field(alias="expiresIn")] = None
-    """
-    How long the session runs, in seconds from now. 5 minutes to 90 days.
-    """
-    name: str | None = None
-    """
-    1 to 64 characters. Another session may have the same name. Unset: the name the agent asked for, else the server picks one.
-    """
-    no_expiry: Annotated[Literal[True] | None, Field(alias="noExpiry")] = None
-    """
-    true: the session runs until someone ends it.
-    """
-    services: Literal["all"] | list[str]
-    """
-    The services the session may use: their ids, or "all" for every service the vault has now, its own and the ones shared with it. A service added to the vault later is not in the session. An id that is not a live service of the vault: 404, and nothing is started.
-    """
-    source_ids: Annotated[list[str] | None, Field(alias="sourceIds", deprecated=True)] = None
-    """
-    Deprecated: secret managers are no longer added to sessions. Point a key at an item instead. Unset or an empty list only: any id answers 422 with details[0].issue source_not_listable.
-    """
-    user_code: Annotated[str, Field(alias="userCode")]
-    """
-    The code the agent showed, with or without its dash.
-    """
-    vault_id: Annotated[str, Field(alias="vaultId")]
-    """
-    The vault to start the session on. One you can use.
-    """
-
-
 class AuditEntry(Model):
     action: str
     actor: AuditEntryActor | None
@@ -543,9 +484,9 @@ class AuthKey(Model):
     """
     ISO 8601.
     """
-    expires_at: Annotated[str, Field(alias="expiresAt")]
+    expires_at: Annotated[str | None, Field(alias="expiresAt")]
     """
-    ISO 8601. An auth key always ends.
+    ISO 8601. null: no end. The key stops by itself after 90 days unused.
     """
     id: str
     last_used_at: Annotated[str | None, Field(alias="lastUsedAt")]
@@ -590,6 +531,12 @@ class ChangeSignup(Model):
 
 
 class ChangedSignup(Model):
+    claimed_as: Annotated[
+        Annotated[Literal["device", "machine"], OpenEnum] | None, Field(alias="claimedAs")
+    ]
+    """
+    What the person made the key: device or machine. null until claimed.
+    """
     claimed_at: Annotated[str | None, Field(alias="claimedAt")]
     """
     ISO 8601.
@@ -598,9 +545,9 @@ class ChangedSignup(Model):
     """
     Who claimed, masked (g***@example.com). Tell your person if it is not them.
     """
-    device: ChangedSignupDevice
+    computer: Annotated[Literal["person", "agent"], OpenEnum]
     """
-    The device your key belongs to now. It changes at the claim.
+    What the agent said it runs on: person (a person's computer) or agent (a computer of its own).
     """
     email: str | None
     """
@@ -611,6 +558,7 @@ class ChangedSignup(Model):
     ISO 8601. While unclaimed: when the account is deleted. null once claimed.
     """
     id: str
+    identity: SignupIdentity
     mail: Annotated[Literal["sent", "not_sent", "none"], OpenEnum]
     """
     sent: OneCLI mailed your person a link, and the page behind it asks for the code, so always show the code. not_sent: no mail went out (this server sends none, a limit was reached, or the address takes none): hand the link over yourself. none: you gave no address.
@@ -626,6 +574,10 @@ class ChangedSignup(Model):
     organization_id: Annotated[str, Field(alias="organizationId")]
     """
     The organization your key works in now.
+    """
+    replace_key: Annotated[bool, Field(alias="replaceKey")]
+    """
+    true: the person chose the other kind. Call POST /v2/signups/me/key, store the new key and drop this one.
     """
     services: list[SignupService]
     """
@@ -643,15 +595,6 @@ class ChangedSignup(Model):
     """
     The vault to start agent sessions on now. It changes at the claim: never keep it in a script.
     """
-
-
-class ChangedSignupDevice(Model):
-    """
-    The device your key belongs to now. It changes at the claim.
-    """
-
-    id: str
-    name: str
 
 
 class CheckSourceBody(Model):
@@ -709,66 +652,6 @@ class ClaimedSignupDevice(Model):
     name: str
 
 
-class CollectedAgentSessionRequest(Model):
-    created_at: Annotated[str, Field(alias="createdAt")]
-    """
-    ISO 8601.
-    """
-    ended_at: Annotated[str | None, Field(alias="endedAt")]
-    """
-    ISO 8601. When it was ended. null: it was not.
-    """
-    expires_at: Annotated[str | None, Field(alias="expiresAt")]
-    """
-    ISO 8601. When the session stops by itself. null: it runs until someone ends it.
-    """
-    gateway: SessionGateway
-    id: str
-    kind: str | None
-    """
-    Which agent this is, as it said itself: a short lowercase label such as claude, codex or cursor. It never decides access. null: not known.
-    """
-    last_used_at: Annotated[str | None, Field(alias="lastUsedAt")]
-    """
-    ISO 8601. When the gateway last checked its token, to the minute. null: never used.
-    """
-    name: str
-    """
-    A label for a person to read. Another session may have the same name: a session is found by its id.
-    """
-    provider: str | None
-    """
-    Where the agent runs: a short lowercase label. It never decides access. null: not known.
-    """
-    request_count: Annotated[int, Field(alias="requestCount")]
-    """
-    How many requests the session has sent through the gateway since it started, whatever was decided: allowed, blocked, held for approval or rate limited.
-    """
-    runtime: str | None
-    """
-    What the agent runs on, for example docker or macos. A label. null: not known.
-    """
-    service_count: Annotated[int, Field(alias="serviceCount")]
-    """
-    How many services the session may use: the length of services.
-    """
-    services: list[AgentSessionService]
-    """
-    What the session may use, by name. Never a value.
-    """
-    started_by: Annotated[AgentSessionStartedBy, Field(alias="startedBy")]
-    status: Annotated[Literal["live", "paused", "expired", "ended"], OpenEnum]
-    """
-    live: its token works. paused: it is not over, but its token does not work now, because what started it cannot use this vault now: the person can no longer use it, or the identity is paused (startedBy.identity.paused). It works again by itself when that changes, and until then it can still be renamed, changed and ended. In words for a person: "Paused: <name> can no longer use this vault. It works again when they can." expired: its end date has passed. ended: someone ended it, its key was revoked, or its identity was deleted. An expired or ended session stays listed for 30 days.
-    """
-    token: Annotated[str, Field(repr=False, exclude=True)]
-    """
-    The session's token (oc_agent_...). Shown here once. Store it now: it cannot be read again.
-    """
-    vault: AgentSessionVault
-    vault_id: Annotated[str, Field(alias="vaultId")]
-
-
 class ConnectBitwarden(Model):
     pairing_code: Annotated[str, Field(alias="pairingCode", repr=False, exclude=True)]
     """
@@ -821,10 +704,6 @@ class Counts(Model):
 
 
 class CreateAuthKey(Model):
-    expires_in_days: Annotated[int | None, Field(alias="expiresInDays")] = None
-    """
-    1 to 365. Unset: 90 days. There is no never.
-    """
     name: str
 
 
@@ -1004,9 +883,9 @@ class IdentitySelfKey(Model):
     The key this call was made with: a machine's auth key, or a device key.
     """
 
-    expires_at: Annotated[str, Field(alias="expiresAt")]
+    expires_at: Annotated[str | None, Field(alias="expiresAt")]
     """
-    ISO 8601.
+    ISO 8601. null: no end. The key stops by itself after 90 days unused.
     """
     id: str
     name: str
@@ -1522,10 +1401,6 @@ class PermissionSummary(Model):
     """
 
 
-class PollAgentSessionRequest(Model):
-    poll_token: Annotated[str, Field(alias="pollToken")]
-
-
 class QueryParamInjection(Model):
     param_format: Annotated[str | None, Field(alias="paramFormat")] = None
     param_name: Annotated[str, Field(alias="paramName")]
@@ -1697,6 +1572,10 @@ class ServiceVersionRestored(Model):
 
 
 class SessionCheck(Model):
+    app: SessionCheckApp | None
+    """
+    The app the call is for, when known.
+    """
     code: str | None
     """
     The error code the call itself would be answered with, when there is one. Three come with no_service, and service names the one they are about. not_in_session: the vault has the service and this session was not given it. Only a person can add it to the session, and then the same call works. permission_not_set: this session has the service, but what agents may do with it is not set on the vault. permission_never: this session has the service, and the vault is set to never give it to agents. For those two, only a person can change the permission, and then the same call works. A blocked call may carry a usage limit's code, or service_not_found when serviceId names none of your services for the call. null: none.
@@ -1720,9 +1599,22 @@ class SessionCheck(Model):
     """
     The service the call would use, by its id. With a code of not_in_session, permission_not_set or permission_never: the service that code is about. null: none.
     """
+    url: str | None
+    """
+    The link a person opens to fix it. null when nothing is for a person to do.
+    """
 
 
-class SessionCheckRequest(Model):
+class SessionCheckApp(Model):
+    """
+    The app the call is for, when known.
+    """
+
+    id: str
+    name: str
+
+
+class SessionCheckCall(Model):
     method: str
     """
     The HTTP method of the call you plan.
@@ -1757,6 +1649,17 @@ class SessionCheckService(Model):
     id: str
 
 
+class SessionCheckServiceRequest(Model):
+    service: str
+    """
+    An app id of the catalogue (gmail) or a host (api.stripe.com).
+    """
+
+
+class SessionCheckRequest(RootModel[SessionCheckCall | SessionCheckServiceRequest]):
+    root: SessionCheckCall | SessionCheckServiceRequest
+
+
 class SessionCheckUnknown(Model):
     decision: Literal["unknown"] = "unknown"
     reason: str
@@ -1778,6 +1681,12 @@ class SessionGateway(Model):
 
 
 class Signup(Model):
+    claimed_as: Annotated[
+        Annotated[Literal["device", "machine"], OpenEnum] | None, Field(alias="claimedAs")
+    ]
+    """
+    What the person made the key: device or machine. null until claimed.
+    """
     claimed_at: Annotated[str | None, Field(alias="claimedAt")]
     """
     ISO 8601.
@@ -1786,9 +1695,9 @@ class Signup(Model):
     """
     Who claimed, masked (g***@example.com). Tell your person if it is not them.
     """
-    device: SignupDevice
+    computer: Annotated[Literal["person", "agent"], OpenEnum]
     """
-    The device your key belongs to now. It changes at the claim.
+    What the agent said it runs on: person (a person's computer) or agent (a computer of its own).
     """
     email: str | None
     """
@@ -1799,6 +1708,7 @@ class Signup(Model):
     ISO 8601. While unclaimed: when the account is deleted. null once claimed.
     """
     id: str
+    identity: SignupIdentity
     manages: bool
     """
     true: your key may manage OneCLI as the person who claimed. false: it only starts agent sessions.
@@ -1810,6 +1720,10 @@ class Signup(Model):
     organization_id: Annotated[str, Field(alias="organizationId")]
     """
     The organization your key works in now.
+    """
+    replace_key: Annotated[bool, Field(alias="replaceKey")]
+    """
+    true: the person chose the other kind. Call POST /v2/signups/me/key, store the new key and drop this one.
     """
     services: list[SignupService]
     """
@@ -1881,13 +1795,21 @@ class SignupClaim(Model):
     """
 
 
-class SignupDevice(Model):
+class SignupIdentity(Model):
     """
-    The device your key belongs to now. It changes at the claim.
+    What your key belongs to now. It changes at the claim.
     """
 
     id: str
+    kind: Annotated[Literal["device", "machine"], OpenEnum]
     name: str
+
+
+class SignupKey(Model):
+    key: Annotated[str, Field(repr=False, exclude=True)]
+    """
+    The new key, of the kind the person chose. Shown once.
+    """
 
 
 class SignupService(Model):
@@ -2051,22 +1973,11 @@ class StartAgentSession(Model):
     """
 
 
-class StartAgentSessionRequest(Model):
-    kind: str | None = None
-    """
-    Which agent you are: a short lowercase label such as claude, codex or cursor. It never decides access.
-    """
-    name: str | None = None
-    """
-    The name you ask for, 1 to 64 characters, with no control or invisible characters and no line break. Your person sees it as your own words and may change it. Another session may have the same name. Unset: the server picks one.
-    """
-    runtime: str | None = None
-    """
-    What you run on, for example docker or macos. A label your person sees.
-    """
-
-
 class StartSignup(Model):
+    computer: Annotated[Literal["person", "agent"], OpenEnum]
+    """
+    What the agent said it runs on: person (a person's computer) or agent (a computer of its own).
+    """
     email: str | None = None
     """
     Your person's address, only if they gave it to you. Then only a sign-in with this address can claim, and OneCLI sends it one mail. Never guess it.
@@ -2149,34 +2060,16 @@ class StartedAgentSession(Model):
     vault_id: Annotated[str, Field(alias="vaultId")]
 
 
-class StartedAgentSessionRequest(Model):
-    expires_at: Annotated[str, Field(alias="expiresAt")]
-    """
-    ISO 8601. The request ends then, approved or not.
-    """
-    id: str
-    interval: int
-    """
-    Seconds to leave between two polls.
-    """
-    poll_token: Annotated[str, Field(alias="pollToken", repr=False, exclude=True)]
-    """
-    Yours alone: send it when you poll. Shown here once. Never show it to anyone.
-    """
-    user_code: Annotated[str, Field(alias="userCode")]
-    """
-    Always show this to your person, next to verificationUrl. The page at the link shows a code: your person goes on only when it is this one. 8 letters in two groups of four.
-    """
-    verification_url: Annotated[str, Field(alias="verificationUrl")]
-    """
-    Where your person signs in. The link carries the code, so the page shows it for your person to compare with userCode as you printed it. Show both: a person who was sent a link by somebody else then sees a code that is not on their own screen.
-    """
-
-
 class StartedSignup(Model):
     claim_url: Annotated[str, Field(alias="claimUrl", repr=False, exclude=True)]
     """
     The link for your person. Shown here once. Whoever opens it and signs in can approve this machine into their own organization, so give it to your person only, and never put it in a log.
+    """
+    claimed_as: Annotated[
+        Annotated[Literal["device", "machine"], OpenEnum] | None, Field(alias="claimedAs")
+    ]
+    """
+    What the person made the key: device or machine. null until claimed.
     """
     claimed_at: Annotated[str | None, Field(alias="claimedAt")]
     """
@@ -2190,13 +2083,9 @@ class StartedSignup(Model):
     """
     Always show this to your person, next to the link. The page shows it for them to compare, and asks for it when they came by mail. 8 letters in two groups of four.
     """
-    device: StartedSignupDevice
+    computer: Annotated[Literal["person", "agent"], OpenEnum]
     """
-    The device your key belongs to now. It changes at the claim.
-    """
-    device_key: Annotated[str, Field(alias="deviceKey", repr=False, exclude=True)]
-    """
-    Your key (oc_device_...). Shown here once. Store it now (onecli signup does) and never print it: it cannot be read again.
+    What the agent said it runs on: person (a person's computer) or agent (a computer of its own).
     """
     email: str | None
     """
@@ -2207,6 +2096,11 @@ class StartedSignup(Model):
     ISO 8601. While unclaimed: when the account is deleted. null once claimed.
     """
     id: str
+    identity: SignupIdentity
+    key: Annotated[str, Field(repr=False, exclude=True)]
+    """
+    Your key: oc_device_... for computer person, oc_auth_... for computer agent. Shown here once. Store it now and never print it.
+    """
     mail: Annotated[Literal["sent", "not_sent", "none"], OpenEnum]
     """
     sent: OneCLI mailed your person a link, and the page behind it asks for the code, so always show the code. not_sent: no mail went out (this server sends none, a limit was reached, or the address takes none): hand the link over yourself. none: you gave no address.
@@ -2222,6 +2116,10 @@ class StartedSignup(Model):
     organization_id: Annotated[str, Field(alias="organizationId")]
     """
     The organization your key works in now.
+    """
+    replace_key: Annotated[bool, Field(alias="replaceKey")]
+    """
+    true: the person chose the other kind. Call POST /v2/signups/me/key, store the new key and drop this one.
     """
     services: list[SignupService]
     """
@@ -2239,15 +2137,6 @@ class StartedSignup(Model):
     """
     The vault to start agent sessions on now. It changes at the claim: never keep it in a script.
     """
-
-
-class StartedSignupDevice(Model):
-    """
-    The device your key belongs to now. It changes at the claim.
-    """
-
-    id: str
-    name: str
 
 
 class ToolPermission(Model):
@@ -2456,13 +2345,6 @@ class VaultRuleIdentity(Model):
     A vault's id.
     """
     type: Literal["vault"] = "vault"
-
-
-class VerifyAgentSessionRequest(Model):
-    user_code: Annotated[str, Field(alias="userCode")]
-    """
-    The code the agent showed, with or without its dash.
-    """
 
 
 class VerifySignup(Model):

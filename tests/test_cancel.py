@@ -15,13 +15,11 @@ import time
 from typing import TYPE_CHECKING
 
 import anyio
-import anyio.lowlevel
 import httpx2
 import pytest
 
-import onecli._async._io
-from onecli import AsyncAgentSession, AsyncOneCLI, OneCLIError
-from tests._async.recording import FakeClock, record
+from onecli import AsyncOneCLI, OneCLIError
+from tests._async.recording import record
 from tests.stubs import RecordedCall, call_of, json_answer, v2_error
 
 if TYPE_CHECKING:
@@ -240,54 +238,3 @@ class TestLeavingASessionsBlock:
                 raise RuntimeError(msg)
         assert not hasattr(caught.value, "__notes__")
         assert stalls.calls[-1].line == "DELETE /v2/agent-sessions/ses_1"
-
-
-REQUEST_STARTED = {
-    "id": "asr_1",
-    "userCode": "BCDF-GHJK",
-    "verificationUrl": "https://app.test/connect",
-    "pollToken": "_".join(["oc", "poll", "canceltest0123456789"]),
-    "expiresAt": "2099-01-01T00:00:00.000Z",
-    "interval": 5,
-}
-
-
-class QuickClock(FakeClock):
-    """A fake clock whose waits can still be cancelled: each one is a checkpoint."""
-
-    async def sleep(self, ms: float) -> None:
-        await anyio.lowlevel.checkpoint()
-        await super().sleep(ms)
-
-
-class TestCancellingASessionRequestsWait:
-    async def test_stops_at_once_during_the_wait_between_polls(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        calls = record(monkeypatch, lambda _: json_answer(201, REQUEST_STARTED))
-        request = await AsyncOneCLI.request_session(url=URL)
-        began = time.monotonic()
-        with anyio.move_on_after(0.05) as scope:
-            await request.wait()
-        assert scope.cancelled_caught
-        # The first poll waits the interval, 5 seconds.
-        assert time.monotonic() - began < 2
-        assert [call.path for call in calls] == ["/v2/agent-session-requests"]
-
-    async def test_stops_during_a_poll_and_can_wait_again(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(onecli._async._io, "REAL_CLOCK", QuickClock())
-        collected = {**STARTED, "runtime": "linux", "provider": None, "kind": None}
-        stalls = Stalls(json_answer(201, REQUEST_STARTED), None, json_answer(200, collected))
-        client = httpx2.AsyncClient(transport=stalls)
-        request = await AsyncOneCLI.request_session(url=URL, http_client=client)
-        assert await stopped_once_started(stalls.started, request.wait)
-        session = await request.wait()
-        assert isinstance(session, AsyncAgentSession)
-        assert [call.path for call in stalls.calls] == [
-            "/v2/agent-session-requests",
-            "/v2/agent-session-requests/asr_1/token",
-            "/v2/agent-session-requests/asr_1/token",
-        ]
-        await client.aclose()

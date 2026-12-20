@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from typing import TYPE_CHECKING, ClassVar, Final, Literal, NoReturn, Self
+from typing import TYPE_CHECKING, ClassVar, Final, Literal, NoReturn, Self, overload
 
 from onecli._async._agent_session import (
     AsyncSandboxSession,
@@ -28,7 +28,7 @@ from onecli._async._resources import (
     AsyncVaults,
     async_paginate,
 )
-from onecli._async._session_request import AsyncAgentSessionRequest, async_start_session_request
+from onecli._async._signups import AsyncSignups, Computer, async_start_signup
 from onecli._errors import OneCLIApiError, OneCLIError
 from onecli._js import JS_SPACE_CLASS, js_length
 from onecli._keys import (
@@ -53,15 +53,19 @@ from onecli.types import (
     IdentitySelf,
     OwnService,
     Page,
+    ServiceRequest,
     SessionCheck,
+    SessionCheckApp,
     SessionCheckUnknown,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Sequence
     from types import TracebackType
 
     import httpx2
+
+    from onecli._signup import StartedSignup
 
 __all__ = ["AsyncOneCLI", "AsyncOneCLIAgentSession", "AsyncOneCLIIdentity"]
 
@@ -71,7 +75,17 @@ _CHECK_URL_RE: Final = re.compile(rf"[Hh][Tt][Tt][Pp][Ss]?://[^{JS_SPACE_CLASS}/
 _MAX_CHECK_URL: Final = 8192
 _MAX_SERVICE_ID: Final = 64
 _UNAVAILABLE: Final = 503
-_TOO_MANY: Final = 429
+_MAX_SERVICE_NAME: Final = 253
+# The session has the service: the call goes out with it, at once or after a person approves.
+_READY: Final = frozenset({"allowed", "needs_approval"})
+
+
+def _check_service(service: str) -> str:
+    """An app id or a host, as the check takes it."""
+    if not is_text(service) or not 0 < js_length(service) <= _MAX_SERVICE_NAME:
+        msg = "check: service must be an app id or a host, from 1 to 253 characters."
+        raise OneCLIError(msg)
+    return service
 
 
 def _env(name: str) -> str | None:
@@ -132,8 +146,8 @@ class AsyncOneCLIAgentSession(_AsyncPart):
     """An agent session's own part: what an agent can do with its session's token.
 
     It sees the services the session was given, never a value, checks a
-    call, and can end itself. It can never start, change or extend a
-    session, and it cannot ask for more: a person adds a service. Close it with ``aclose()``
+    call, asks for a service, and can end itself. It can never start, change
+    or extend a session: when it asks for a service, a person adds it. Close it with ``aclose()``
     or ``async with`` when done: closing does not end the session.
     """
 
@@ -247,6 +261,7 @@ class AsyncOneCLIAgentSession(_AsyncPart):
 
         return async_paginate(load)
 
+    @overload
     async def check(
         self,
         method: str,
@@ -255,34 +270,66 @@ class AsyncOneCLIAgentSession(_AsyncPart):
         service_id: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
+    ) -> SessionCheck | SessionCheckUnknown: ...
+
+    @overload
+    async def check(
+        self,
+        *,
+        service: str,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> SessionCheck | SessionCheckUnknown: ...
+
+    async def check(
+        self,
+        method: str | None = None,
+        url: str | None = None,
+        *,
+        service_id: str | None = None,
+        service: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
     ) -> SessionCheck | SessionCheckUnknown:
         """Ask what would happen to one call, without sending it (``onecli check``).
 
+        Ask about a call with ``check(method, url)``, or about a service with
+        ``check(service="gmail")``: an app id of the catalogue or a host
+        (``api.stripe.com``).
+
         ``decision`` is ``no_service`` when the call would go out with no
         credential, and ``code`` then says why. ``not_in_session``: the vault
-        has a service for it that the session was not given, ``service.id``
-        names it, and ``request(service=...)`` asks for it.
-        ``permission_not_set`` or ``permission_never``: the session has the
-        service, and only a person can change what agents may do with it.
-        When the server cannot tell (503), the answer is
+        has a service for it that the session was not given, and ``service.id``
+        names it. ``permission_not_set`` or ``permission_never``: the session
+        has the service, and only a person can change what agents may do with
+        it. ``url`` is the link a person opens to fix it, and None when
+        nothing is for a person to do. ``app`` is the app the call is for,
+        when known. When the server cannot tell (503), the answer is
         ``decision="unknown"``. ``service_id`` asks about one service, as the
         call's ``x-onecli-service-id`` header would pick it. Where several of
         the session's services serve the call, the answer is for that one. An
         id the session does not have answers ``blocked`` with code
         ``service_not_found``.
         """
-        if not _METHOD_RE.fullmatch(method):
-            msg = "check: the method must be letters only, like GET."
-            raise OneCLIError(msg)
-        if not _CHECK_URL_RE.match(url) or js_length(url) > _MAX_CHECK_URL:
-            msg = "check: the url must be a full http or https address."
-            raise OneCLIError(msg)
-        body = {"method": method.upper(), "url": url}
-        if service_id is not None:
-            if not 0 < js_length(service_id) <= _MAX_SERVICE_ID:
-                msg = "check: serviceId must be a service's id, from 1 to 64 characters."
+        body: dict[str, str]
+        if service is not None:
+            if method is not None or url is not None or service_id is not None:
+                msg = "check: pass either a method and a url, or a service, not both."
                 raise OneCLIError(msg)
-            body["serviceId"] = service_id
+            body = {"service": _check_service(service)}
+        else:
+            if method is None or not _METHOD_RE.fullmatch(method):
+                msg = "check: the method must be letters only, like GET."
+                raise OneCLIError(msg)
+            if url is None or not _CHECK_URL_RE.match(url) or js_length(url) > _MAX_CHECK_URL:
+                msg = "check: the url must be a full http or https address."
+                raise OneCLIError(msg)
+            body = {"method": method.upper(), "url": url}
+            if service_id is not None:
+                if not 0 < js_length(service_id) <= _MAX_SERVICE_ID:
+                    msg = "check: serviceId must be a service's id, from 1 to 64 characters."
+                    raise OneCLIError(msg)
+                body["serviceId"] = service_id
         try:
             data = await self._http.json(
                 "POST",
@@ -296,6 +343,31 @@ class AsyncOneCLIAgentSession(_AsyncPart):
                 raise
             return SessionCheckUnknown(decision="unknown", reason=error.reason)
         return decode(SessionCheck, data)
+
+    async def request_service(
+        self, name: str, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> ServiceRequest:
+        """Ask for a service this session needs (``onecli request``).
+
+        ``name`` is an app id of the catalogue (``gmail``) or a host
+        (``api.stripe.com``). The answer is ``ready`` when the session has
+        it. If not, ``line`` is the one line to send your person as it is,
+        ``Tap to add Gmail: <url>``: they open it, add the service, and the
+        same calls then work. Nothing waits here: check again later, or just
+        make the call.
+        """
+        checked = await self.check(service=name, timeout=timeout, max_retries=max_retries)
+        if isinstance(checked, SessionCheckUnknown):
+            return ServiceRequest(ready=False, url=None, app=None, line=None)
+        # Read with defaults: an answer read loosely can lack a field.
+        ready = getattr(checked, "decision", None) in _READY
+        found = getattr(checked, "app", None)
+        app = found.model_copy(deep=True) if isinstance(found, SessionCheckApp) else None
+        url = getattr(checked, "url", None)
+        line = None
+        if not ready and url is not None:
+            line = f"Tap to add {name if app is None else app.name}: {url}"
+        return ServiceRequest(ready=ready, url=url, app=app, line=line)
 
     async def end(self, *, timeout: float | None = None, max_retries: int | None = None) -> None:
         """End this session.
@@ -336,6 +408,8 @@ class AsyncOneCLIIdentity(_AsyncPart):
     vaults: AsyncVaultReads
     services: AsyncServiceReads
     agent_sessions: AsyncAgentSessions[Literal[True]]
+    signups: AsyncSignups
+    """The sign-up this key was made by, for a key ``OneCLI.signup`` answered."""
 
     def __init__(
         self,
@@ -375,6 +449,7 @@ class AsyncOneCLIIdentity(_AsyncPart):
         self.vaults = AsyncVaultReads(self._http)
         self.services = AsyncServiceReads(self._http)
         self.agent_sessions = AsyncAgentSessions(self._http, vault_optional=True)
+        self.signups = AsyncSignups(self._http)
 
     async def me(
         self, *, timeout: float | None = None, max_retries: int | None = None
@@ -488,41 +563,51 @@ class AsyncOneCLI(_AsyncPart):
     """
 
     @staticmethod
-    async def request_session(
+    async def signup(
         *,
+        computer: Computer,
         name: str | None = None,
-        runtime: str | None = None,
         kind: str | None = None,
-        home: str | None = None,
+        services: Sequence[str] | None = None,
+        email: str | None = None,
+        use_only: bool = False,
         url: str | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
         on_response: ResponseHook | None = None,
         http_client: httpx2.AsyncClient | None = None,
-    ) -> AsyncAgentSessionRequest:
-        """Ask a person to start an agent session, with no key.
+    ) -> StartedSignup:
+        """Start a sign-up, with no key: for an agent that has no account and no key.
 
-        As ``onecli connect`` with no token does. Show your person
-        ``verification_url`` and ``user_code`` together. They sign in, check
-        that the page shows the code (or type it, if they opened the page
-        without the link), pick a vault and its services, and approve. Then
-        ``wait()`` answers the session with its token, once. Nothing here
-        decides what the session may use: the person does. ``name``,
-        ``runtime`` and ``kind`` are labels only. ``home`` is the folder in
-        the sandbox for the certificate files, default ``/tmp/onecli``.
-        ``url`` falls back to ``ONECLI_URL``, ``ONECLI_API_HOST``, then
-        ``https://api.onecli.sh``.
+        As ``onecli signup`` does. ``computer`` says what you run on:
+        ``"person"`` (a person's computer: the key is a device key,
+        ``oc_device_...``) or ``"agent"`` (a computer of your own: the key
+        is a machine's auth key, ``oc_auth_...``). The answer holds the key,
+        shown once: store it first. Then give your person ``claim_url`` and
+        ``code`` together. When they claim, the same key works in their
+        organization. Read the sign-up with
+        ``OneCLI.identity(auth_key=key).signups.me()``. When its
+        ``replace_key`` is true, the person chose the other kind of key: call
+        ``signups.replace_key()``, store the new key and drop the old one.
+
+        ``name`` is what this computer is called, ``kind`` which agent you
+        are (claude, codex), ``services`` the app ids or hosts you need your
+        person to connect, and ``email`` your person's address, only if they
+        gave it to you. ``use_only=True`` asks that the key never manage
+        OneCLI. ``url`` falls back to ``ONECLI_URL``, ``ONECLI_API_HOST``,
+        then ``https://api.onecli.sh``.
 
         Sent once, or again only when the server was too busy to start it
-        (429): a second try could start a second request.
+        (429): a second try could make a second sign-up.
         """
-        sandbox_home = check_home(DEFAULT_HOME if home is None else home)
         base = _setting(url, _env("ONECLI_URL"), _env("ONECLI_API_HOST"), default=DEFAULT_URL)
-        return await async_start_session_request(
+        return await async_start_signup(
+            computer=computer,
             name=name,
-            runtime=runtime,
             kind=kind,
-            home=sandbox_home,
+            services=services,
+            email=email,
+            use_only=use_only,
             base_url=base,
             timeout=DEFAULT_TIMEOUT if timeout is None else timeout,
             max_retries=DEFAULT_MAX_RETRIES if max_retries is None else max_retries,

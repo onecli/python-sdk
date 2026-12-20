@@ -26,7 +26,6 @@ PINNED: dict[str, list[tuple[str, ...]]] = {
         ("AgentSession", "status"),
         ("AgentSessionSummary", "status"),
         ("StartedAgentSession", "status"),
-        ("CollectedAgentSessionRequest", "status"),
     ],
     "AgentSessionServiceKind": [("AgentSessionService", "kind")],
     "IdentityKind": [("OwnIdentity", "identity", "kind"), ("AgentSessionStartingIdentity", "kind")],
