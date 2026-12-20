@@ -347,7 +347,7 @@ def gateway(body: object) -> str | None:
     if error["error"] == "multiple_services":
         return f"{SERVICE_ID_HEADER}: {error['services'][0]['id']}"
     if error["error"] == "not_in_session":
-        return error["manage_url"]
+        return error["url"]
     return error["message"]
 EOF
 
