@@ -36,7 +36,7 @@ SIGNUP = {
     "manages": False,
     "organizationId": "org_1",
     "vaultId": "vlt_1",
-    "services": [{"name": "github", "kind": "app", "state": "asked"}],
+    "services": [{"name": "github", "kind": "app", "label": "GitHub", "state": "asked"}],
 }
 STARTED = {
     **SIGNUP,

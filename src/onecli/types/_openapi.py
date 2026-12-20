@@ -1835,6 +1835,10 @@ class SignupService(Model):
     """
     app: an app of the catalogue. host: a bare host, to be shown as that host.
     """
+    label: str
+    """
+    What a person calls it: the app's name (Gmail), or the host. Use it in a message to your person.
+    """
     name: str
     """
     The app id of the catalogue, or the host.
