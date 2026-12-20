@@ -11,6 +11,10 @@ from onecli.types._base import Model, OpenEnum
 
 
 class Activity(Model):
+    approval: Annotated[Literal["approved", "denied", "expired"], OpenEnum] | None
+    """
+    How a request held for a person ended: approved (a person approved it: `status` says what came of the request), denied (a person denied it) or expired (nobody answered in time). null: the request was not held, it still waits, or how it ended is not known. Never who answered.
+    """
     created_at: Annotated[str, Field(alias="createdAt")]
     """
     ISO 8601.
@@ -119,7 +123,41 @@ class AgentSessionDetails(Model):
     vault_id: Annotated[str, Field(alias="vaultId")]
 
 
+class AgentSessionHeldCall(Model):
+    created_at: Annotated[str | None, Field(alias="createdAt")]
+    """
+    ISO 8601. When the gateway held the call.
+    """
+    expires_at: Annotated[str | None, Field(alias="expiresAt")]
+    """
+    ISO 8601. After this the call is refused unanswered.
+    """
+    host: str
+    id: str
+    method: str
+    path: str
+    """
+    The path you asked for, as you sent it.
+    """
+
+
+class AgentSessionHeldCallList(Model):
+    approve_url: Annotated[str, Field(alias="approveUrl")]
+    """
+    The page where a person approves or denies these calls, the same address as approveUrl on GET /v2/agent-sessions/me. Always there, also when nothing waits.
+    """
+    data: list[AgentSessionHeldCall]
+    next_cursor: Annotated[None, Field(alias="nextCursor")]
+    """
+    Always null: the waiting calls come in one page.
+    """
+
+
 class AgentSessionSelf(Model):
+    approve_url: Annotated[str, Field(alias="approveUrl")]
+    """
+    The page where a person approves or denies a call of yours that the gateway holds. Show it to your person unchanged. It holds no credential and opens only for a signed-in person who can use the vault.
+    """
     expires_at: Annotated[str | None, Field(alias="expiresAt")]
     """
     ISO 8601. When this session stops by itself. null: it runs until someone ends it.
@@ -417,7 +455,7 @@ class ApprovalRequest(Model):
     """
     details: list[ApprovalRequestDetail]
     """
-    What the request would do, as rows to read before answering. Never a header, and never the body as it was sent.
+    What the request would do, as rows to read before answering: for a change to records, a row per record with each value it sets. Never a header, and never the body as it was sent.
     """
     host: str
     method: str
@@ -1587,6 +1625,10 @@ class SessionCheck(Model):
     """
     The app the call is for. null: no app is known for it.
     """
+    approve_url: Annotated[str | None, Field(alias="approveUrl")]
+    """
+    With needs_approval: the page where a person approves or denies the call once you make it, the same address as approveUrl on GET /v2/agent-sessions/me. null for every other decision.
+    """
     code: str | None
     """
     The error code the call itself would be answered with, when there is one. Three come with no_service, and service names the one they are about. not_in_session: the vault has the service and this session was not given it. Only a person can add it to the session, and then the same call works. permission_not_set: this session has the service, but what agents may do with it is not set on the vault. permission_never: this session has the service, and the vault is set to never give it to agents. For those two, only a person can change the permission, and then the same call works. A blocked call may carry a usage limit's code, or service_not_found when serviceId names none of your services for the call. null: none.
@@ -1609,7 +1651,7 @@ class SessionCheck(Model):
     service: SessionCheckServiceId | None
     url: str | None
     """
-    The link a person opens to fix it: add the app or a key to the vault, add the service to this session, set its permission, or review the rule that blocks. The same link the call's own error carries. Show it to your person as it is. null: nothing is for a person to do.
+    The link a person opens to fix it: add the app or a key to the vault, add the service to this session, set its permission, or review the rule that blocks. The same link the call's own error carries. Show it to your person as it is. null: nothing is for a person to fix. With needs_approval, approveUrl is where a person answers.
     """
 
 
