@@ -113,6 +113,11 @@ NAMES: dict[str, str] = {
     "Signup/properties/identity": "SignupIdentity",
     "StartedSignup/properties/identity": "SignupIdentity",
     "ChangedSignup/properties/identity": "SignupIdentity",
+    "ClaimVault/anyOf/0": "ClaimExistingVault",
+    "ClaimVault/anyOf/1": "ClaimNewVault",
+    # The service a check answer names, by its id. SessionCheckService is the
+    # check body that asks about a service, as in node-sdk.
+    "SessionCheck/properties/service": "SessionCheckServiceId",
 }
 
 # Schemas that get another name here, by their name in the spec. The SDK's own
@@ -124,7 +129,7 @@ RENAMES: dict[str, str] = {
     "AgentSessionCheck": "SessionCheck",
     "AgentSessionCheckRequest": "SessionCheckRequest",
     "AgentSessionCheckCall": "SessionCheckCall",
-    "AgentSessionCheckService": "SessionCheckServiceRequest",
+    "AgentSessionCheckService": "SessionCheckService",
     "AgentSessionCheckUnknown": "SessionCheckUnknown",
     "AgentSessionGateway": "SessionGateway",
     "AgentSessionOwnService": "OwnService",

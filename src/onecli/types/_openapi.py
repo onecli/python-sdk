@@ -486,7 +486,7 @@ class AuthKey(Model):
     """
     expires_at: Annotated[str | None, Field(alias="expiresAt")]
     """
-    ISO 8601. null: no end. The key stops by itself after 90 days unused.
+    ISO 8601. null: no end. Such a key stops by itself after 90 days unused (lastUsedAt, else createdAt). Keys made before keys could go without an end keep theirs.
     """
     id: str
     last_used_at: Annotated[str | None, Field(alias="lastUsedAt")]
@@ -532,10 +532,10 @@ class ChangeSignup(Model):
 
 class ChangedSignup(Model):
     claimed_as: Annotated[
-        Annotated[Literal["device", "machine"], OpenEnum] | None, Field(alias="claimedAs")
+        Annotated[Literal["machine", "device"], OpenEnum] | None, Field(alias="claimedAs")
     ]
     """
-    What the person made the key: device or machine. null until claimed.
+    What the claim made of you: device or machine. null before the claim.
     """
     claimed_at: Annotated[str | None, Field(alias="claimedAt")]
     """
@@ -547,7 +547,7 @@ class ChangedSignup(Model):
     """
     computer: Annotated[Literal["person", "agent"], OpenEnum]
     """
-    What the agent said it runs on: person (a person's computer) or agent (a computer of its own).
+    Whose computer you run on. person: your person's (their laptop): you become their device, with a device key. agent: your own (a chat app's machine, a server, CI): you become a machine on one vault, with an auth key that has no end while it is used and stops after 90 days unused.
     """
     email: str | None
     """
@@ -565,7 +565,7 @@ class ChangedSignup(Model):
     """
     manages: bool
     """
-    true: your key may manage OneCLI as the person who claimed. false: it only starts agent sessions.
+    true: your key may manage OneCLI as the person who claimed. false: it only starts agent sessions. Always false for a machine.
     """
     opened_at: Annotated[str | None, Field(alias="openedAt")]
     """
@@ -577,7 +577,7 @@ class ChangedSignup(Model):
     """
     replace_key: Annotated[bool, Field(alias="replaceKey")]
     """
-    true: the person chose the other kind. Call POST /v2/signups/me/key, store the new key and drop this one.
+    true: your person picked the other kind on the claim page. Call POST /v2/signups/me/key, store the key it answers and drop this one (onecli does it by itself). Until then this key reads your sign-up and fetches that key, and nothing else.
     """
     services: list[SignupService]
     """
@@ -585,7 +585,7 @@ class ChangedSignup(Model):
     """
     status: Annotated[Literal["unclaimed", "claimed"], OpenEnum]
     """
-    unclaimed: no person has claimed it. Your key starts agent sessions that reach the Test key's host only. claimed: a person approved this machine into their organization, and your key works there.
+    unclaimed: no person has claimed it. Your key starts agent sessions that reach the Test key's host only. claimed: a person approved you into their organization, and your key works there.
     """
     unknown_services: Annotated[list[SignupUnknownService], Field(alias="unknownServices")]
     """
@@ -604,11 +604,23 @@ class CheckSourceBody(Model):
     """
 
 
+class ClaimExistingVault(Model):
+    id: str
+
+
+class ClaimNewVault(Model):
+    new: Literal[True] = True
+
+
 class ClaimSignup(Model):
     """
     Send exactly one of claimToken (you opened the agent's link) and code (you came by the mailed link).
     """
 
+    as_: Annotated[Annotated[Literal["machine", "device"], OpenEnum], Field(alias="as")]
+    """
+    What the agent becomes. device: your device, as onecli login makes, reaching what you can use. machine: a machine on the vault, reaching that vault only, which works on if you leave. The agent said which it is (computer): the other one makes it swap its key once.
+    """
     claim_token: Annotated[str | None, Field(alias="claimToken")] = None
     """
     The token in the fragment of the link the agent handed over.
@@ -617,39 +629,38 @@ class ClaimSignup(Model):
     """
     The code the agent showed, with or without its dash.
     """
-    manage: bool
+    manage: bool | None = None
     """
-    true: the agent's key may manage OneCLI as you, as a key from onecli login may. false, or a sign-up that asked for use only: it only starts agent sessions.
+    A device only. true: the agent's key may manage OneCLI as you, as a key from onecli login may. Unset, false, or a sign-up that asked for use only: it only starts agent sessions.
     """
-    vault_id: Annotated[str, Field(alias="vaultId")]
+    name: str | None = None
     """
-    The vault the agent starts on. One you can use.
+    A machine's name. Unset: the agent's. A name the vault has gets the next free number.
+    """
+    vault: ClaimExistingVault | ClaimNewVault
+    """
+    { id }: a vault you can use, and for a machine one you manage. { new: true }: a new vault named after the agent, which you manage.
     """
 
 
 class ClaimedSignup(Model):
-    device: ClaimedSignupDevice
-    """
-    The device made for the agent's machine, listed as yours.
-    """
+    claimed_as: Annotated[
+        Annotated[Literal["machine", "device"], OpenEnum], Field(alias="claimedAs")
+    ]
     id: str
+    identity: SignupIdentity
     manages: bool
     organization_id: Annotated[str, Field(alias="organizationId")]
+    replace_key: Annotated[bool, Field(alias="replaceKey")]
+    """
+    true: you picked the other kind than the agent said. It swaps its key by itself the next time it looks.
+    """
     services: list[SignupService]
     """
     What the agent asked for, each asked or connected.
     """
     status: Literal["claimed"] = "claimed"
     vault_id: Annotated[str, Field(alias="vaultId")]
-
-
-class ClaimedSignupDevice(Model):
-    """
-    The device made for the agent's machine, listed as yours.
-    """
-
-    id: str
-    name: str
 
 
 class ConnectBitwarden(Model):
@@ -813,10 +824,6 @@ class ErrorError(Model):
             "idempotency_conflict",
             "precondition_required",
             "rate_limited",
-            "authorization_pending",
-            "slow_down",
-            "access_denied",
-            "expired_token",
             "internal",
             "unavailable",
         ],
@@ -885,7 +892,7 @@ class IdentitySelfKey(Model):
 
     expires_at: Annotated[str | None, Field(alias="expiresAt")]
     """
-    ISO 8601. null: no end. The key stops by itself after 90 days unused.
+    ISO 8601. null: a machine's key with no end, which stops after 90 days unused.
     """
     id: str
     name: str
@@ -986,7 +993,7 @@ class LookUpSignup(Model):
 class Machine(Model):
     auth_key_count: Annotated[int, Field(alias="authKeyCount")]
     """
-    Its auth keys that are neither revoked nor run out.
+    Its auth keys that still work: not revoked, and not stopped by their end or by 90 days unused.
     """
     can_change: Annotated[bool, Field(alias="canChange")]
     """
@@ -1029,6 +1036,10 @@ class MachineCreatedBy(Model):
     key_name: Annotated[str | None, Field(alias="keyName")]
     """
     The name of the API key that made it. null: a person made it in the dashboard.
+    """
+    left: bool
+    """
+    true: the person who made it is no longer an active member. The machine works on: it belongs to its vault, not to them.
     """
     person: str | None
     """
@@ -1574,7 +1585,7 @@ class ServiceVersionRestored(Model):
 class SessionCheck(Model):
     app: SessionCheckApp | None
     """
-    The app the call is for, when known.
+    The app the call is for. null: no app is known for it.
     """
     code: str | None
     """
@@ -1595,19 +1606,16 @@ class SessionCheck(Model):
     """
     The rule that decided. null: no rule did, or the rule is set above your vault and does not block.
     """
-    service: SessionCheckService | None
-    """
-    The service the call would use, by its id. With a code of not_in_session, permission_not_set or permission_never: the service that code is about. null: none.
-    """
+    service: SessionCheckServiceId | None
     url: str | None
     """
-    The link a person opens to fix it. null when nothing is for a person to do.
+    The link a person opens to fix it: add the app or a key to the vault, add the service to this session, set its permission, or review the rule that blocks. The same link the call's own error carries. Show it to your person as it is. null: nothing is for a person to do.
     """
 
 
 class SessionCheckApp(Model):
     """
-    The app the call is for, when known.
+    The app the call is for. null: no app is known for it.
     """
 
     id: str
@@ -1642,22 +1650,25 @@ class SessionCheckRule(Model):
 
 
 class SessionCheckService(Model):
+    service: str
+    """
+    An app id of the catalogue (gmail) or a host (api.stripe.com), instead of a call. The check asks about a call of that app's own, or about https://<host>/. Never a display name.
+    """
+
+
+class SessionCheckRequest(RootModel[SessionCheckCall | SessionCheckService]):
+    root: SessionCheckCall | SessionCheckService
+    """
+    A call you plan ({ method, url, serviceId? }), or a service you need ({ service }).
+    """
+
+
+class SessionCheckServiceId(Model):
     """
     The service the call would use, by its id. With a code of not_in_session, permission_not_set or permission_never: the service that code is about. null: none.
     """
 
     id: str
-
-
-class SessionCheckServiceRequest(Model):
-    service: str
-    """
-    An app id of the catalogue (gmail) or a host (api.stripe.com).
-    """
-
-
-class SessionCheckRequest(RootModel[SessionCheckCall | SessionCheckServiceRequest]):
-    root: SessionCheckCall | SessionCheckServiceRequest
 
 
 class SessionCheckUnknown(Model):
@@ -1682,10 +1693,10 @@ class SessionGateway(Model):
 
 class Signup(Model):
     claimed_as: Annotated[
-        Annotated[Literal["device", "machine"], OpenEnum] | None, Field(alias="claimedAs")
+        Annotated[Literal["machine", "device"], OpenEnum] | None, Field(alias="claimedAs")
     ]
     """
-    What the person made the key: device or machine. null until claimed.
+    What the claim made of you: device or machine. null before the claim.
     """
     claimed_at: Annotated[str | None, Field(alias="claimedAt")]
     """
@@ -1697,7 +1708,7 @@ class Signup(Model):
     """
     computer: Annotated[Literal["person", "agent"], OpenEnum]
     """
-    What the agent said it runs on: person (a person's computer) or agent (a computer of its own).
+    Whose computer you run on. person: your person's (their laptop): you become their device, with a device key. agent: your own (a chat app's machine, a server, CI): you become a machine on one vault, with an auth key that has no end while it is used and stops after 90 days unused.
     """
     email: str | None
     """
@@ -1711,7 +1722,7 @@ class Signup(Model):
     identity: SignupIdentity
     manages: bool
     """
-    true: your key may manage OneCLI as the person who claimed. false: it only starts agent sessions.
+    true: your key may manage OneCLI as the person who claimed. false: it only starts agent sessions. Always false for a machine.
     """
     opened_at: Annotated[str | None, Field(alias="openedAt")]
     """
@@ -1723,7 +1734,7 @@ class Signup(Model):
     """
     replace_key: Annotated[bool, Field(alias="replaceKey")]
     """
-    true: the person chose the other kind. Call POST /v2/signups/me/key, store the new key and drop this one.
+    true: your person picked the other kind on the claim page. Call POST /v2/signups/me/key, store the key it answers and drop this one (onecli does it by itself). Until then this key reads your sign-up and fetches that key, and nothing else.
     """
     services: list[SignupService]
     """
@@ -1731,7 +1742,7 @@ class Signup(Model):
     """
     status: Annotated[Literal["unclaimed", "claimed"], OpenEnum]
     """
-    unclaimed: no person has claimed it. Your key starts agent sessions that reach the Test key's host only. claimed: a person approved this machine into their organization, and your key works there.
+    unclaimed: no person has claimed it. Your key starts agent sessions that reach the Test key's host only. claimed: a person approved you into their organization, and your key works there.
     """
     vault_id: Annotated[str, Field(alias="vaultId")]
     """
@@ -1763,6 +1774,10 @@ class SignupClaim(Model):
     """
     The code to compare with the one the agent printed. 8 letters in two groups of four.
     """
+    computer: Annotated[Literal["person", "agent"], OpenEnum]
+    """
+    Whose computer you run on. person: your person's (their laptop): you become their device, with a device key. agent: your own (a chat app's machine, a server, CI): you become a machine on one vault, with an auth key that has no end while it is used and stops after 90 days unused.
+    """
     created_at: Annotated[str, Field(alias="createdAt")]
     """
     ISO 8601.
@@ -1782,7 +1797,7 @@ class SignupClaim(Model):
     """
     name: str | None
     """
-    What the agent calls its machine, in its own words: nothing checked it. null: it gave none.
+    What the agent calls itself, in its own words: nothing checked it. null: it gave none.
     """
     services: list[SignupAskedService]
     """
@@ -1797,18 +1812,21 @@ class SignupClaim(Model):
 
 class SignupIdentity(Model):
     """
-    What your key belongs to now. It changes at the claim.
+    What your key belongs to now. It changes at the claim: never keep it in a script.
     """
 
     id: str
-    kind: Annotated[Literal["device", "machine"], OpenEnum]
+    kind: Annotated[Literal["machine", "device"], OpenEnum]
+    """
+    device: a person's device. machine: a vault's machine.
+    """
     name: str
 
 
 class SignupKey(Model):
     key: Annotated[str, Field(repr=False, exclude=True)]
     """
-    The new key, of the kind the person chose. Shown once.
+    Your key: oc_device_... on your person's computer, oc_auth_... on your own. Shown here once. Store it now (onecli does) and never print it: it cannot be read again.
     """
 
 
@@ -1976,7 +1994,7 @@ class StartAgentSession(Model):
 class StartSignup(Model):
     computer: Annotated[Literal["person", "agent"], OpenEnum]
     """
-    What the agent said it runs on: person (a person's computer) or agent (a computer of its own).
+    Whose computer you run on. person: your person's (their laptop): you become their device, with a device key. agent: your own (a chat app's machine, a server, CI): you become a machine on one vault, with an auth key that has no end while it is used and stops after 90 days unused.
     """
     email: str | None = None
     """
@@ -1988,7 +2006,7 @@ class StartSignup(Model):
     """
     name: str | None = None
     """
-    What this machine is called, 1 to 64 characters, with no control or invisible characters. Your person sees it as your own words. Unset: the server picks one.
+    What you are called, 1 to 64 characters, with no control or invisible characters. Your person sees it as your own words. Unset: the server picks one.
     """
     services: list[str] | None = None
     """
@@ -1996,7 +2014,7 @@ class StartSignup(Model):
     """
     use_only: Annotated[bool | None, Field(alias="useOnly")] = None
     """
-    true: after the claim your key still only starts agent sessions. Unset or false: your person may let it manage OneCLI as them, which is their choice on the claim page.
+    Only with computer person. true: after the claim your key still only starts agent sessions. Unset or false: your person may let it manage OneCLI as them, which is their choice on the claim page.
     """
 
 
@@ -2063,13 +2081,13 @@ class StartedAgentSession(Model):
 class StartedSignup(Model):
     claim_url: Annotated[str, Field(alias="claimUrl", repr=False, exclude=True)]
     """
-    The link for your person. Shown here once. Whoever opens it and signs in can approve this machine into their own organization, so give it to your person only, and never put it in a log.
+    The link for your person. Shown here once. Whoever opens it and signs in can approve you into their own organization, so give it to your person only, and never put it in a log.
     """
     claimed_as: Annotated[
-        Annotated[Literal["device", "machine"], OpenEnum] | None, Field(alias="claimedAs")
+        Annotated[Literal["machine", "device"], OpenEnum] | None, Field(alias="claimedAs")
     ]
     """
-    What the person made the key: device or machine. null until claimed.
+    What the claim made of you: device or machine. null before the claim.
     """
     claimed_at: Annotated[str | None, Field(alias="claimedAt")]
     """
@@ -2085,7 +2103,7 @@ class StartedSignup(Model):
     """
     computer: Annotated[Literal["person", "agent"], OpenEnum]
     """
-    What the agent said it runs on: person (a person's computer) or agent (a computer of its own).
+    Whose computer you run on. person: your person's (their laptop): you become their device, with a device key. agent: your own (a chat app's machine, a server, CI): you become a machine on one vault, with an auth key that has no end while it is used and stops after 90 days unused.
     """
     email: str | None
     """
@@ -2099,7 +2117,7 @@ class StartedSignup(Model):
     identity: SignupIdentity
     key: Annotated[str, Field(repr=False, exclude=True)]
     """
-    Your key: oc_device_... for computer person, oc_auth_... for computer agent. Shown here once. Store it now and never print it.
+    Your key: oc_device_... on your person's computer, oc_auth_... on your own. Shown here once. Store it now (onecli does) and never print it: it cannot be read again.
     """
     mail: Annotated[Literal["sent", "not_sent", "none"], OpenEnum]
     """
@@ -2107,7 +2125,7 @@ class StartedSignup(Model):
     """
     manages: bool
     """
-    true: your key may manage OneCLI as the person who claimed. false: it only starts agent sessions.
+    true: your key may manage OneCLI as the person who claimed. false: it only starts agent sessions. Always false for a machine.
     """
     opened_at: Annotated[str | None, Field(alias="openedAt")]
     """
@@ -2119,7 +2137,7 @@ class StartedSignup(Model):
     """
     replace_key: Annotated[bool, Field(alias="replaceKey")]
     """
-    true: the person chose the other kind. Call POST /v2/signups/me/key, store the new key and drop this one.
+    true: your person picked the other kind on the claim page. Call POST /v2/signups/me/key, store the key it answers and drop this one (onecli does it by itself). Until then this key reads your sign-up and fetches that key, and nothing else.
     """
     services: list[SignupService]
     """
@@ -2127,7 +2145,7 @@ class StartedSignup(Model):
     """
     status: Annotated[Literal["unclaimed", "claimed"], OpenEnum]
     """
-    unclaimed: no person has claimed it. Your key starts agent sessions that reach the Test key's host only. claimed: a person approved this machine into their organization, and your key works there.
+    unclaimed: no person has claimed it. Your key starts agent sessions that reach the Test key's host only. claimed: a person approved you into their organization, and your key works there.
     """
     unknown_services: Annotated[list[SignupUnknownService], Field(alias="unknownServices")]
     """
@@ -2266,6 +2284,10 @@ class Vault(Model):
     created_at: Annotated[str, Field(alias="createdAt")]
     """
     ISO 8601.
+    """
+    created_by_you: Annotated[bool, Field(alias="createdByYou")]
+    """
+    Whether you made this vault. false for an identity.
     """
     id: str
     last_used_at: Annotated[str | None, Field(alias="lastUsedAt")]

@@ -418,8 +418,13 @@ def identity() -> AsyncOneCLIIdentity:
     return AsyncOneCLI.identity(auth_key=AUTH_KEY, url=URL)
 
 
-# The security scheme of the spec that each part's credential answers to.
-SCHEME_OF = {KEY: "userBearer", TOKEN: "agentSessionBearer", AUTH_KEY: "identityBearer"}
+# The security schemes of the spec that each part's credential answers to. An
+# auth key also reads and swaps its own sign-up (signupKeyBearer).
+SCHEME_OF = {
+    KEY: ("userBearer",),
+    TOKEN: ("agentSessionBearer",),
+    AUTH_KEY: ("identityBearer", "signupKeyBearer"),
+}
 
 
 OPERATIONS = read_operations()
@@ -467,13 +472,13 @@ async def test_sends_each_parts_credential_only_to_operations_that_take_it(
     by_identity = 0
     for call in calls:
         bearer = call.headers.get("authorization", "").removeprefix("Bearer ")
-        scheme = SCHEME_OF.get(bearer)
+        schemes = SCHEME_OF.get(bearer)
         operation = operation_of(OPERATIONS, call)
-        if operation is None or scheme is None:
+        if operation is None or schemes is None:
             continue
-        by_identity += scheme == "identityBearer"
-        if scheme not in operation.security:
-            wrong.append(f"{operation.key} does not take {scheme}")
+        by_identity += bearer == AUTH_KEY
+        if not any(s in operation.security for s in schemes):
+            wrong.append(f"{operation.key} does not take {' or '.join(schemes)}")
     assert wrong == []
     assert by_identity >= len(IDENTITY_CALLS)
 
