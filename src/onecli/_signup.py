@@ -24,14 +24,12 @@ class StartedSignup:
     """A sign-up that just started, with its key.
 
     The key is shown once, here: store it before anything else, then give
-    your person ``claim_url`` and ``code`` together. The key and the claim
-    link never show in ``repr()``, ``str()``, ``vars()`` or a pickle. Read
-    ``key`` and ``claim_url`` to use them, and do not log them.
+    your person ``claim_url`` and ``code`` together. The key, the claim link
+    and the code never show in ``repr()``, ``str()``, ``vars()`` or a pickle.
+    Read ``key``, ``claim_url`` and ``code`` to use them, and do not log them.
     """
 
     id: str
-    code: str
-    """Show it to your person next to the link. 8 letters in two groups of four."""
     status: str
     """``unclaimed`` until a person claims it, then ``claimed``."""
     computer: str
@@ -65,7 +63,6 @@ class StartedSignup:
         # Read with defaults: an answer read loosely can lack a field.
         identity = getattr(started, "identity", None)
         self.id = getattr(started, "id", "")
-        self.code = getattr(started, "code", "")
         self.status = getattr(started, "status", "unclaimed")
         self.computer = getattr(started, "computer", "")
         self.claimed_as = getattr(started, "claimed_as", None)
@@ -88,6 +85,7 @@ class StartedSignup:
         self.claimed_by = getattr(started, "claimed_by", None)
         self._key = Secret(getattr(started, "key", ""))
         self._claim_url = Secret(getattr(started, "claim_url", ""))
+        self._code = Secret(getattr(started, "code", ""))
 
     @property
     def key(self) -> str:
@@ -102,11 +100,20 @@ class StartedSignup:
         """The link for your person. Whoever opens it and signs in can claim. Do not log it."""
         return self._claim_url.reveal()
 
+    @property
+    def code(self) -> str:
+        """Show it to your person next to the link. 8 letters in two groups of four.
+
+        A signed-in person can claim with it in place of the link. Do not log it.
+        """
+        return self._code.reveal()
+
     def __repr__(self) -> str:
         return (
             f"{type(self).__name__}(id={self.id!r}, status={self.status!r}, "
             f"computer={self.computer!r}, mail={self.mail!r}, "
-            f"expires_at={self.expires_at!r}, key='[redacted]', claim_url='[redacted]')"
+            f"expires_at={self.expires_at!r}, key='[redacted]', claim_url='[redacted]', "
+            "code='[redacted]')"
         )
 
     def __str__(self) -> str:

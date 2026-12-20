@@ -80,7 +80,7 @@ class TestSignup:
             "useOnly": True,
         }
 
-    def test_answers_the_sign_up_with_its_key_and_link_hidden(
+    def test_answers_the_sign_up_with_its_key_link_and_code_hidden(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         record(monkeypatch, in_order(json_answer(201, STARTED)))
@@ -93,6 +93,7 @@ class TestSignup:
         for shown in (repr(started), str(started), repr(vars(started))):
             assert AUTH_KEY not in shown
             assert CLAIM_URL not in shown
+            assert "KTRM-DQWX" not in shown
         assert str(started) == "StartedSignup(sgn_1)"
         with pytest.raises(TypeError, match="cannot be pickled"):
             pickle.dumps(started)
@@ -112,6 +113,14 @@ class TestSignup:
             start()
         assert "Start a new one." in str(caught.value)
 
+    def test_refuses_one_string_for_services_before_any_call(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = record(monkeypatch)
+        with pytest.raises(OneCLIError, match=r"^signup: services must be a list of names"):
+            OneCLI.signup(computer="agent", services="gmail", url=URL)
+        assert calls == []
+
     def test_refuses_another_computer_before_any_call(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -123,10 +132,11 @@ class TestSignup:
     def test_is_tried_again_only_when_the_server_was_too_busy(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        fake_clock(monkeypatch)
+        clock = fake_clock(monkeypatch)
         calls = record(monkeypatch, in_order(fail(429), json_answer(201, STARTED)))
         assert (start()).id == "sgn_1"
         assert len(calls) == 2
+        assert len(clock.sleeps) == 1
         calls = record(monkeypatch, in_order(fail(500)))
         with pytest.raises(OneCLIApiError):
             start()
@@ -149,13 +159,14 @@ class TestSignupsOfTheIdentityPart:
     def test_replaces_the_key_once_and_hides_the_new_one(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        fake_clock(monkeypatch)
+        clock = fake_clock(monkeypatch)
         calls = record(monkeypatch, in_order(fail(429), json_answer(201, {"key": AUTH_KEY})))
         replaced = OneCLI.identity(auth_key=DEVICE_KEY, url=URL).signups.replace_key()
         assert isinstance(replaced, SignupKey)
         assert replaced.key == AUTH_KEY
         assert [call.line for call in calls] == ["POST /v2/signups/me/key"] * 2
         assert "idempotency-key" not in calls[1].headers
+        assert len(clock.sleeps) == 1
         for shown in (repr(replaced), str(replaced), repr(vars(replaced))):
             assert AUTH_KEY not in shown
         with pytest.raises(TypeError, match="cannot be pickled"):

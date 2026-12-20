@@ -74,6 +74,10 @@ async def async_start_signup(
     if computer not in {"person", "agent"}:
         msg = 'signup: computer must be "person" or "agent".'
         raise OneCLIError(msg)
+    # A string is a sequence of letters: "gmail" would go out as five names.
+    if isinstance(services, str):
+        msg = "signup: services must be a list of names, not one string."
+        raise OneCLIError(msg)
     http = AsyncHttp(
         base_url,
         Secret(""),

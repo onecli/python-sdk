@@ -1437,6 +1437,7 @@ class TestTheSessionsOwnPart:
             "code": None,
             "url": "https://app.test/v/v1?add=gmail",
             "app": {"id": "gmail", "name": "Gmail"},
+            "approveUrl": None,
         }
         calls = record(monkeypatch, in_order(json_answer(200, answer)))
         found = session().check(service="gmail")
@@ -1444,6 +1445,23 @@ class TestTheSessionsOwnPart:
         assert isinstance(found, SessionCheck)
         assert found.url == answer["url"]
         assert found.app == SessionCheckApp(id="gmail", name="Gmail")
+        assert found.approve_url is None
+
+    def test_check_passes_the_approval_link_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        answer = {
+            "decision": "needs_approval",
+            "service": None,
+            "rule": None,
+            "reason": "A person approves each call.",
+            "code": None,
+            "url": None,
+            "app": None,
+            "approveUrl": "https://app.test/approve/s1",
+        }
+        record(monkeypatch, in_order(json_answer(200, answer)))
+        found = session().check("POST", "https://a/send")
+        assert found.decision == "needs_approval"
+        assert found.approve_url == "https://app.test/approve/s1"
 
     @pytest.mark.parametrize(
         "given",
