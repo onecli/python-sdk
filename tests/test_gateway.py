@@ -459,6 +459,47 @@ class TestTheRestOfTheGatewaysCodes:
             assert parsed["approval_id"] == "apr_4"
             assert parsed["status"] == 200
 
+    def test_narrows_too_many_pending_approvals_to_the_link_for_a_person(self) -> None:
+        parsed = parse_gateway_error(
+            {
+                "error": "too_many_pending_approvals",
+                "message": "This agent session has 50 requests waiting for approval. "
+                "This one was not kept.",
+                "url": "https://app.onecli.sh/v/v1?session=s1",
+            }
+        )
+        assert parsed is not None
+        assert parsed["error"] == "too_many_pending_approvals"
+        if parsed["error"] == "too_many_pending_approvals":
+            assert parsed["url"] == "https://app.onecli.sh/v/v1?session=s1"
+
+    def test_narrows_approval_result_unknown_to_the_id_of_the_call(self) -> None:
+        parsed = parse_gateway_error(
+            {
+                "error": "approval_result_unknown",
+                "message": "This request was approved and sent, and no answer came back. "
+                "It may have run.",
+                "approval_id": "apr_5",
+            }
+        )
+        assert parsed is not None
+        assert parsed["error"] == "approval_result_unknown"
+        if parsed["error"] == "approval_result_unknown":
+            assert parsed["approval_id"] == "apr_5"
+
+    def test_narrows_approval_cancelled_to_the_id_of_the_call(self) -> None:
+        parsed = parse_gateway_error(
+            {
+                "error": "approval_cancelled",
+                "message": "This request was cancelled before a person answered. Nothing was sent.",
+                "approval_id": "apr_6",
+            }
+        )
+        assert parsed is not None
+        assert parsed["error"] == "approval_cancelled"
+        if parsed["error"] == "approval_cancelled":
+            assert parsed["approval_id"] == "apr_6"
+
 
 GATEWAY_SRC = os.environ.get("ONECLI_GATEWAY_SRC", "")
 # Codes only the hosted gateway answers: its source is not in a public checkout.
