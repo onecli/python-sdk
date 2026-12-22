@@ -317,7 +317,7 @@ class TooManyPendingApprovalsError(TypedDict):
 
 
 class ApprovalResultUnknownError(TypedDict):
-    """502: a kept request was approved and sent, and no answer came back.
+    """403: a kept request was approved and sent, and no answer came back.
 
     It may have run: check before sending it again.
     """
@@ -328,7 +328,7 @@ class ApprovalResultUnknownError(TypedDict):
 
 
 class ApprovalAnswerTooLargeError(TypedDict):
-    """502: a kept request was approved and sent, and its answer was too large to keep.
+    """403: a kept request was approved and sent, and its answer was too large to keep.
 
     It ran: ``status`` is the service's own status.
     """
