@@ -305,7 +305,7 @@ class ApprovalPendingError(TypedDict):
 
 
 class TooManyPendingApprovalsError(TypedDict):
-    """429: the session has as many kept requests waiting as it may have.
+    """429: the session, or its vault, has as many kept requests waiting as it may have.
 
     This one was not kept and nothing was sent. A person answers the waiting
     ones at ``url``.
