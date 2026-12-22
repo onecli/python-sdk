@@ -18,7 +18,11 @@ __all__ = [
     "SERVICES_HEADER",
     "SERVICE_ID_HEADER",
     "AppUnavailableError",
+    "ApprovalAnswerTooLargeError",
+    "ApprovalCancelledError",
     "ApprovalNoLongerValidError",
+    "ApprovalPendingError",
+    "ApprovalResultUnknownError",
     "ApprovalStoreUnavailableError",
     "BadGatewayError",
     "BlockedByDefaultPolicyError",
@@ -51,6 +55,7 @@ __all__ = [
     "SessionOverError",
     "SessionPausedError",
     "ThrottledError",
+    "TooManyPendingApprovalsError",
     "UnauthenticatedError",
     "UpstreamTimeoutError",
     "UpstreamUnreachableError",
@@ -283,6 +288,68 @@ class ManualApprovalDeniedError(TypedDict):
     approval_id: str
 
 
+class ApprovalPendingError(TypedDict):
+    """403: the request needs a person's approval, and the gateway kept it.
+
+    Nothing was sent yet. Give your person ``url``, then collect the answer:
+    run ``onecli approvals wait <approval_id>``, or send the very same request
+    again (that connection waits). Do one or the other. A person can approve
+    until ``expires_at`` (RFC 3339).
+    """
+
+    error: Literal["approval_pending"]
+    message: str
+    approval_id: str
+    url: str
+    expires_at: str
+
+
+class TooManyPendingApprovalsError(TypedDict):
+    """429: the session has as many kept requests waiting as it may have.
+
+    This one was not kept and nothing was sent. A person answers the waiting
+    ones at ``url``.
+    """
+
+    error: Literal["too_many_pending_approvals"]
+    message: str
+    url: str
+
+
+class ApprovalResultUnknownError(TypedDict):
+    """502: a kept request was approved and sent, and no answer came back.
+
+    It may have run: check before sending it again.
+    """
+
+    error: Literal["approval_result_unknown"]
+    message: str
+    approval_id: str
+
+
+class ApprovalAnswerTooLargeError(TypedDict):
+    """502: a kept request was approved and sent, and its answer was too large to keep.
+
+    It ran: ``status`` is the service's own status.
+    """
+
+    error: Literal["approval_answer_too_large"]
+    message: str
+    approval_id: str
+    status: int
+
+
+class ApprovalCancelledError(TypedDict):
+    """403: the agent cancelled the kept request before a person answered.
+
+    Nothing was sent.
+    """
+
+    error: Literal["approval_cancelled"]
+    message: str
+    approval_id: str
+
+
 class ApprovalNoLongerValidError(TypedDict):
     """403: the request was approved, but it can no longer go out.
 
@@ -489,6 +556,11 @@ GatewayError = (
     | MethodOverrideRefusedError
     | RateLimitedError
     | ManualApprovalDeniedError
+    | ApprovalPendingError
+    | TooManyPendingApprovalsError
+    | ApprovalResultUnknownError
+    | ApprovalAnswerTooLargeError
+    | ApprovalCancelledError
     | ApprovalNoLongerValidError
     | GatewayRestartingError
     | ApprovalStoreUnavailableError
@@ -530,6 +602,11 @@ GATEWAY_ERROR_CODES: Final = frozenset(
         "method_override_refused",
         "rate_limited",
         "manual_approval_denied",
+        "approval_pending",
+        "too_many_pending_approvals",
+        "approval_result_unknown",
+        "approval_answer_too_large",
+        "approval_cancelled",
         "approval_no_longer_valid",
         "gateway_restarting",
         "approval_store_unavailable",
