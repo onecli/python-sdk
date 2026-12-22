@@ -236,6 +236,23 @@ NOT_COVERED: dict[str, str] = {
     "POST /v2/signups/verify": "the claim page: a signed-in person looks a code up.",
     "POST /v2/signups/{id}/claim": "the claim page: a signed-in person claims a sign-up.",
     "GET /v2/skill/{file}": "no SDK call yet: one more file of the skill, as markdown.",
+    "GET /v2/org/connections/{id}/connect-fields": (
+        "signed-in session only: what an organization connection's connect form starts from."
+    ),
+    "GET /v2/services/{id}/connect-fields": (
+        "no SDK call yet: what a service's connect form starts from."
+    ),
+    "GET /v2/vaults/{id}/llm-key-order": ("no SDK call yet: the order of a vault's LLM keys."),
+    "PUT /v2/vaults/{id}/llm-key-order/{provider}": (
+        "no SDK call yet: sets the order of a vault's LLM keys."
+    ),
+    "DELETE /v2/vaults/{id}/llm-key-order/{provider}": (
+        "no SDK call yet: goes back to the default order."
+    ),
+    "GET /v2/vaults/{id}/llm-key-rests": ("no SDK call yet: which of a vault's LLM keys rest."),
+    "DELETE /v2/vaults/{id}/llm-key-rests/{serviceId}": (
+        "no SDK call yet: wakes a resting LLM key."
+    ),
     "GET /v2/vaults/{id}/requested-services": (
         "dashboard only: what agents asked for when a sign-up was claimed into the vault."
     ),

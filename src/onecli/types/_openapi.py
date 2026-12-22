@@ -100,7 +100,11 @@ class AgentSessionDetails(Model):
     """
     request_count: Annotated[int, Field(alias="requestCount")]
     """
-    How many requests the session has sent through the gateway since it started, whatever was decided: allowed, blocked, held for approval or rate limited.
+    How many requests the session has sent through the gateway since it started, whatever was decided: allowed, blocked, held for approval or rate limited. Counted up to 1000: see requestCountCapped.
+    """
+    request_count_capped: Annotated[bool, Field(alias="requestCountCapped")]
+    """
+    true: the session sent more than requestCount (1000), and a person reads it as 1,000+.
     """
     runtime: str | None
     """
@@ -279,7 +283,11 @@ class AgentSessionSummary(Model):
     """
     request_count: Annotated[int, Field(alias="requestCount")]
     """
-    How many requests the session has sent through the gateway since it started, whatever was decided: allowed, blocked, held for approval or rate limited.
+    How many requests the session has sent through the gateway since it started, whatever was decided: allowed, blocked, held for approval or rate limited. Counted up to 1000: see requestCountCapped.
+    """
+    request_count_capped: Annotated[bool, Field(alias="requestCountCapped")]
+    """
+    true: the session sent more than requestCount (1000), and a person reads it as 1,000+.
     """
     runtime: str | None
     """
@@ -709,6 +717,13 @@ class ConnectBitwarden(Model):
     provider: Literal["bitwarden"] = "bitwarden"
 
 
+class ConnectFields(Model):
+    fields: dict[str, str]
+    """
+    The form's field names with what the connection holds for them, for example accessKeyId and region. Only fields the app fills in again, and never a secret one. Empty for a key, and for an app with no such field.
+    """
+
+
 class ConnectOnePassword(Model):
     provider: Literal["onepassword"] = "onepassword"
     service_account_token: Annotated[
@@ -1011,13 +1026,79 @@ class LlmKeyCreate(Model):
     kind: Literal["llm_key"] = "llm_key"
     name: str | None = None
     """
-    Left out, the API names the key by its kind: "Anthropic API key" for an API key, "Claude account" or "ChatGPT account" for a subscription's credential, or "Anthropic API key 2" and so on when that name is taken. A name you send must be free.
+    Left out, the API names the key by its kind and what its provider says of it: "Claude account (ada@example.com)" for a Claude subscription, "ChatGPT account (ada@example.com)" for a ChatGPT one, "Anthropic API key (Acme)" for an Anthropic API key (its organization), and "OpenAI API key" for an OpenAI one. When the provider says nothing, the kind alone ("Claude account"). When that name is taken, "Claude account (ada@example.com) 2" and so on. A name you send must be free.
     """
     provider: Annotated[Literal["anthropic", "openai"], OpenEnum]
     source: KeySourceWrite | None = None
     value: str | None = None
     """
     The key itself. Stored encrypted. No answer ever carries it back. Send this or source.
+    """
+
+
+class LlmKeyOrder(Model):
+    custom: bool
+    """
+    true: the vault has a saved order. false: the default order (subscriptions first, then API keys, the vault's own before shared ones).
+    """
+    provider: Literal["anthropic"] = "anthropic"
+    """
+    The provider. anthropic only for now.
+    """
+    services: list[LlmKeyOrderService]
+    """
+    The provider's keys in this vault, first tried first.
+    """
+
+
+class LlmKeyOrderService(Model):
+    enabled: bool
+    """
+    false: turned off. It keeps its place, and is skipped.
+    """
+    id: str
+    """
+    The service's id.
+    """
+    name: str
+    plan: Annotated[Literal["subscription", "api_key"], OpenEnum]
+    """
+    subscription: a Claude plan signed in with OAuth. api_key: a paid API key.
+    """
+    shared: bool
+    """
+    true: an organization key shared with this vault.
+    """
+
+
+class LlmKeyOrderWrite(Model):
+    service_ids: Annotated[list[str], Field(alias="serviceIds")]
+    """
+    Every key of the provider in this vault, each once, first tried first.
+    """
+
+
+class LlmKeyRest(Model):
+    provider: Literal["anthropic"] = "anthropic"
+    """
+    The provider. anthropic only for now.
+    """
+    reason: (
+        Annotated[
+            Literal["plan_limit_reached", "rate_limited", "key_refused", "no_credit"], OpenEnum
+        ]
+        | None
+    )
+    """
+    Why it rests. plan_limit_reached: a subscription's usage limit was reached, until the time the provider gave. rate_limited: an API key hit its rate limit. key_refused: the provider refused the key or its sign-in (expired or revoked). no_credit: an API key is out of credit. null: not known.
+    """
+    service_id: Annotated[str, Field(alias="serviceId")]
+    """
+    The service's id.
+    """
+    until: str
+    """
+    ISO 8601. When it wakes by itself and requests get it again.
     """
 
 
@@ -1543,6 +1624,25 @@ class ServiceDetails(Service):
     added_by: Annotated[AddedBy | None, Field(alias="addedBy")]
     """
     Who added the key. null: an app, not known, or that person is no longer in the organization.
+    """
+    connected_with: Annotated[
+        Annotated[Literal["api_key", "credentials_import"], OpenEnum] | None,
+        Field(alias="connectedWith"),
+    ]
+    """
+    The form an app was connected in: a pasted key (api_key) or account details (credentials_import). null: a key, an app that signed in, or one connected before this was recorded.
+    """
+    key_account: Annotated[str | None, Field(alias="keyAccount")]
+    """
+    The provider account an app's key belongs to, for AWS the account id. null: a key, or an app that records none.
+    """
+    key_id: Annotated[str | None, Field(alias="keyId")]
+    """
+    Which key an app holds, masked, for example AKIA...MPLE. Never the key. null: a key, or an app that records none.
+    """
+    key_user: Annotated[str | None, Field(alias="keyUser")]
+    """
+    The provider user an app's key belongs to, for AWS the IAM user's name. null: a key, or an app that records none.
     """
     sent_as: Annotated[str | None, Field(alias="sentAs")]
     """
@@ -2097,7 +2197,11 @@ class StartedAgentSession(Model):
     """
     request_count: Annotated[int, Field(alias="requestCount")]
     """
-    How many requests the session has sent through the gateway since it started, whatever was decided: allowed, blocked, held for approval or rate limited.
+    How many requests the session has sent through the gateway since it started, whatever was decided: allowed, blocked, held for approval or rate limited. Counted up to 1000: see requestCountCapped.
+    """
+    request_count_capped: Annotated[bool, Field(alias="requestCountCapped")]
+    """
+    true: the session sent more than requestCount (1000), and a person reads it as 1,000+.
     """
     runtime: str | None
     """
@@ -2353,6 +2457,14 @@ class Vault(Model):
     The first few people who can use the vault, oldest access first: the people it is shared with and the members of groups it is shared with. At most 5.
     """
     name: str
+    needs_attention: Annotated[bool, Field(alias="needsAttention")]
+    """
+    true when one of the vault's apps must be signed in to again: agent sessions cannot use that service until a person reconnects it.
+    """
+    needs_attention_since: Annotated[str | None, Field(alias="needsAttentionSince")]
+    """
+    ISO 8601. When the newest of those apps stopped accepting its sign-in. null while needsAttention is false.
+    """
     service_count: Annotated[int, Field(alias="serviceCount")]
     session_count: Annotated[int, Field(alias="sessionCount")]
     """
