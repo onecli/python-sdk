@@ -82,7 +82,7 @@ class AgentSessionCallAnswer(Model):
     ]
     body_kept: Annotated[bool, Field(alias="bodyKept")]
     """
-    false: the answer was larger than 1 MiB, so only its status and headers were kept.
+    false: the answer's body was not kept. Either it was larger than 1 MiB, and its status and headers were kept. Or the organization's kept calls already held as much as they may, and only its status was kept.
     """
     headers: dict[str, str]
     """
