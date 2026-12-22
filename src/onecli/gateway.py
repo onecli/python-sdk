@@ -52,6 +52,7 @@ __all__ = [
     "SessionPausedError",
     "ThrottledError",
     "UnauthenticatedError",
+    "UnclearPathRefusedError",
     "UpstreamTimeoutError",
     "UpstreamUnreachableError",
     "UseTlsError",
@@ -260,6 +261,19 @@ class MethodOverrideRefusedError(TypedDict):
     method: str
     path: str
     override: str
+
+
+class UnclearPathRefusedError(TypedDict):
+    """403: the path hides a ``.`` or ``..``, so services read it as different addresses.
+
+    It is next to an encoded slash, encoded twice, or before a ``;``. Nothing
+    was sent. Send it again with the full path written out.
+    """
+
+    error: Literal["unclear_path_refused"]
+    message: str
+    method: str
+    path: str
 
 
 class RateLimitedError(TypedDict):
@@ -487,6 +501,7 @@ GatewayError = (
     | BlockedByPolicyError
     | BlockedByDefaultPolicyError
     | MethodOverrideRefusedError
+    | UnclearPathRefusedError
     | RateLimitedError
     | ManualApprovalDeniedError
     | ApprovalNoLongerValidError
@@ -528,6 +543,7 @@ GATEWAY_ERROR_CODES: Final = frozenset(
         "blocked_by_policy",
         "blocked_by_default_policy",
         "method_override_refused",
+        "unclear_path_refused",
         "rate_limited",
         "manual_approval_denied",
         "approval_no_longer_valid",

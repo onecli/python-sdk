@@ -251,6 +251,12 @@ REST: list[dict[str, object]] = [
         "override": "DELETE",
     },
     {
+        "error": "unclear_path_refused",
+        "message": "OneCLI refused GET /v1/x%2F..%2Fitems.",
+        "method": "GET",
+        "path": "/v1/x%2F..%2Fitems",
+    },
+    {
         "error": "rate_limited",
         "message": "This request was rate-limited by an OneCLI policy rule.",
         "limit": 10,
