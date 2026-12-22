@@ -292,9 +292,12 @@ class ApprovalPendingError(TypedDict):
     """403: the request needs a person's approval, and the gateway kept it.
 
     Nothing was sent yet. Give your person ``url``, then collect the answer:
-    run ``onecli approvals wait <approval_id>``, or send the very same request
-    again (that connection waits). Do one or the other. A person can approve
-    until ``expires_at`` (RFC 3339).
+    run ``onecli approvals wait <approval_id>``, which waits for your person,
+    or send the very same request again once they have approved. Do one or the
+    other. Sent before a person answers, the same request answers
+    ``approval_pending`` again at once, with the same ``approval_id``: do not
+    send it in a loop to wait. A person can approve until ``expires_at``
+    (RFC 3339).
     """
 
     error: Literal["approval_pending"]
@@ -330,7 +333,9 @@ class ApprovalResultUnknownError(TypedDict):
 class ApprovalAnswerTooLargeError(TypedDict):
     """403: a kept request was approved and sent, and its answer was too large to keep.
 
-    It ran: ``status`` is the service's own status.
+    It ran: ``status`` is the service's own status. To read an answer this
+    large, send the read with the request header ``X-OneCLI-Keep: false``: it
+    is not kept, it waits on its connection, and its answer comes back whole.
     """
 
     error: Literal["approval_answer_too_large"]
@@ -340,9 +345,10 @@ class ApprovalAnswerTooLargeError(TypedDict):
 
 
 class ApprovalCancelledError(TypedDict):
-    """403: the agent cancelled the kept request before a person answered.
+    """403: the agent cancelled the kept request as this connection was answered.
 
-    Nothing was sent.
+    Nothing was sent. Rare: at any other time a cancelled request sent again
+    is a new request, with a new ``approval_id``.
     """
 
     error: Literal["approval_cancelled"]
