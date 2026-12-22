@@ -68,6 +68,62 @@ class AddedBy(Model):
     name: str
 
 
+class AgentSessionCallAnswer(Model):
+    """
+    Set only when state is answered: the service's answer to your call, or OneCLI's own refusal when the call was refused as it was sent. null otherwise.
+    """
+
+    body: str
+    """
+    The answer's body, as bodyEncoding says. Empty when bodyKept is false.
+    """
+    body_encoding: Annotated[
+        Annotated[Literal["utf8", "base64"], OpenEnum], Field(alias="bodyEncoding")
+    ]
+    body_kept: Annotated[bool, Field(alias="bodyKept")]
+    """
+    false: the answer was larger than 1 MiB, so only its status and headers were kept.
+    """
+    headers: dict[str, str]
+    """
+    The answer's headers, their names in lower case. Several values of one header are joined with a comma and a space.
+    """
+    status: int
+    """
+    The HTTP status.
+    """
+
+
+class AgentSessionCallOutcome(Model):
+    answer: AgentSessionCallAnswer | None
+    approve_url: Annotated[str, Field(alias="approveUrl")]
+    """
+    The page where a person approves or denies the call, the same address as approveUrl on GET /v2/agent-sessions/me.
+    """
+    created_at: Annotated[str, Field(alias="createdAt")]
+    """
+    ISO 8601. When the call was made.
+    """
+    expires_at: Annotated[str, Field(alias="expiresAt")]
+    """
+    ISO 8601. While waiting or sending: when it can no longer be approved. Otherwise: when this record is dropped.
+    """
+    host: str
+    id: str
+    method: str
+    path: str
+    """
+    The path you asked for, as you sent it.
+    """
+    state: Annotated[
+        Literal["waiting", "sending", "answered", "denied", "expired", "cancelled", "unknown"],
+        OpenEnum,
+    ]
+    """
+    waiting: a person has not answered yet. sending: approved and on its way. answered: answer holds what came back. denied: a person refused it. expired: nobody answered in time. cancelled: you cancelled it. unknown: it was approved and sent and no answer came back, so it may have run. Check before you send it again.
+    """
+
+
 class AgentSessionDetails(Model):
     created_at: Annotated[str, Field(alias="createdAt")]
     """
@@ -130,7 +186,7 @@ class AgentSessionDetails(Model):
 class AgentSessionHeldCall(Model):
     created_at: Annotated[str | None, Field(alias="createdAt")]
     """
-    ISO 8601. When the gateway held the call.
+    ISO 8601. When the call was made.
     """
     expires_at: Annotated[str | None, Field(alias="expiresAt")]
     """
@@ -138,10 +194,18 @@ class AgentSessionHeldCall(Model):
     """
     host: str
     id: str
+    kept: bool
+    """
+    true: OneCLI kept the call and sends it itself when a person approves. Collect its answer with GET /v2/agent-sessions/me/approvals/{id}. false: your open connection waits for the answer, and the call ends with that connection.
+    """
     method: str
     path: str
     """
     The path you asked for, as you sent it.
+    """
+    state: Annotated[Literal["waiting", "sending"], OpenEnum]
+    """
+    waiting: a person has not answered yet. sending: it was approved and is on its way to the service.
     """
 
 
@@ -424,13 +488,25 @@ class Approval(Model):
     ISO 8601. After this the request is refused unanswered.
     """
     id: str
+    kept: bool
+    """
+    true: OneCLI kept the call and sends it itself when it is approved. false: the agent's open connection waits for the answer, and the request ends with that connection.
+    """
     request: ApprovalRequest
+    send_failure: Annotated[Literal["unreachable"] | None, Field(alias="sendFailure")]
+    """
+    unreachable: the last approval could not reach the service. Nothing was sent, and approving again tries again. null: no approval of it failed.
+    """
     service_id: Annotated[str | None, Field(alias="serviceId")]
     """
     The service an Always allow would change. Set only when the held call uses a tool of an app. null: the call is held by a key service's own level or by a rule, and always_allow is then refused.
     """
     session_id: Annotated[str | None, Field(alias="sessionId")]
     session_name: Annotated[str | None, Field(alias="sessionName")]
+    state: Annotated[Literal["waiting", "sending"], OpenEnum]
+    """
+    waiting: it can be approved or denied. sending: it was approved and is on its way to the service, so it can no longer be answered.
+    """
     status: Literal["pending"] = "pending"
     tool: str | None
     """
