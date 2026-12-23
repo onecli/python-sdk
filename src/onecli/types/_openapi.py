@@ -572,7 +572,7 @@ class ApprovalRequest(Model):
     """
     details: list[ApprovalRequestDetail]
     """
-    What the request would do, as rows to read before answering: for a change to records, a row per record with each value it sets. Never a header, and never the body as it was sent.
+    What the request would do, as rows to read before answering: for a change to records, a row per record with each value it sets. Never a header, and never the body as it was sent. A value whose name names a secret, and a credential inside a URL, read `***`.
     """
     host: str
     method: str
