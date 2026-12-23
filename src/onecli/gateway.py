@@ -312,6 +312,11 @@ class ApprovalPendingError(TypedDict):
     ``approval_pending`` again at once, with the same ``approval_id``: do not
     send it in a loop to wait. A person can approve until ``expires_at``
     (RFC 3339).
+
+    Once the request has its outcome, a read (GET or HEAD) its service answered
+    with a status under 400 gets that same answer each time it is sent again,
+    until the outcome is dropped: its outcome has ``readAgain: true``. Every
+    other outcome is told once, and the request sent again is then a new one.
     """
 
     error: Literal["approval_pending"]
@@ -363,7 +368,8 @@ class ApprovalAnswerTooLargeError(TypedDict):
 class ApprovalCancelledError(TypedDict):
     """403: the agent cancelled the kept request as this connection was answered.
 
-    Nothing was sent. Rare: at any other time a cancelled request sent again
+    Or it sent a call that replaced it (``X-OneCLI-Replaces``). Nothing was
+    sent. Rare: at any other time a cancelled request sent again
     is a new request, with a new ``approval_id``.
     """
 

@@ -11,9 +11,9 @@ from onecli.types._base import Model, OpenEnum
 
 
 class Activity(Model):
-    approval: Annotated[Literal["approved", "denied", "expired"], OpenEnum] | None
+    approval: Annotated[Literal["approved", "denied", "expired", "cancelled"], OpenEnum] | None
     """
-    How a request held for a person ended: approved (a person approved it: `status` says what came of the request), denied (a person denied it) or expired (nobody answered in time). null: the request was not held, it still waits, or how it ended is not known. Never who answered.
+    How a request held for a person ended: approved (a person approved it: `status` says what came of the request), denied (a person denied it), expired (nobody answered in time) or cancelled (the agent cancelled the request, replaced it, or closed its connection while it waited: nothing was sent). null: the request was not held, it still waits, or how it ended is not known. Never who answered.
     """
     created_at: Annotated[str, Field(alias="createdAt")]
     """
@@ -114,6 +114,10 @@ class AgentSessionCallOutcome(Model):
     path: str
     """
     The path you asked for, as you sent it.
+    """
+    read_again: Annotated[bool, Field(alias="readAgain")]
+    """
+    true: the call was a GET or HEAD that its service answered with a status under 400, and the answer's body was kept. The same call sent again gets this same answer every time until expiresAt, and no person is asked. DELETE on this call drops the answer, and the same call sent again is then a new call. false for every other state and answer.
     """
     state: Annotated[
         Literal["waiting", "sending", "answered", "denied", "expired", "cancelled", "unknown"],

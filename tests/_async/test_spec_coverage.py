@@ -213,7 +213,8 @@ NOT_COVERED: dict[str, str] = {
         "the CLI's own: `onecli approvals wait` collects a call's outcome."
     ),
     "DELETE /v2/agent-sessions/me/approvals/{id}": (
-        "the CLI's own: `onecli approvals cancel` cancels a waiting call."
+        "the CLI's own: `onecli approvals cancel` cancels a waiting call, "
+        "or drops a read's kept answer."
     ),
     "GET /v2/me": "no SDK call yet: who the caller is and their organizations.",
     "PATCH /v2/me": "signed-in session only: a person changes their own name.",

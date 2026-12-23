@@ -61,3 +61,10 @@ def test_the_error_codes_are_the_specs() -> None:
 
 def test_a_session_has_four_statuses_and_paused_is_one() -> None:
     assert typing.get_args(types.AgentSessionStatus) == ("live", "paused", "expired", "ended")
+
+
+def test_an_activity_row_says_how_a_held_request_ended_cancelled_too() -> None:
+    approval = typing.get_type_hints(types.Activity)["approval"]
+    ended = [value for part in typing.get_args(approval) for value in typing.get_args(part)]
+    assert ended == ["approved", "denied", "expired", "cancelled"]
+    assert ended == [value for value in spec_enum("Activity", "approval") if value is not None]
