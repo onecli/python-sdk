@@ -578,7 +578,7 @@ class ApprovalRequest(Model):
     method: str
     path: str
     """
-    The path the agent asked for, as it sent it.
+    The path the agent asked for, with its query. The value of a query parameter whose name marks a credential (a key, a token, a signature) reads `***`.
     """
 
 
