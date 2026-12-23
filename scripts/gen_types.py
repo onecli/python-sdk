@@ -115,6 +115,8 @@ NAMES: dict[str, str] = {
     "ChangedSignup/properties/identity": "SignupIdentity",
     "ClaimVault/anyOf/0": "ClaimExistingVault",
     "ClaimVault/anyOf/1": "ClaimNewVault",
+    "McpAuthorizationDecision/oneOf/0": "McpAuthorizationApprove",
+    "McpAuthorizationDecision/oneOf/1": "McpAuthorizationDeny",
     # The service a check answer names, by its id. SessionCheckService is the
     # check body that asks about a service, as in node-sdk.
     "SessionCheck/properties/service": "SessionCheckServiceId",
