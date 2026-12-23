@@ -426,6 +426,25 @@ class TestTheRestOfTheGatewaysCodes:
         if parsed["error"] == "manual_approval_denied":
             assert parsed["reason"] == "expired"
             assert parsed["approval_id"] == "apr_2"
+            assert "url" not in parsed
+
+    def test_narrows_manual_approval_denied_to_the_link_of_a_request_that_waited(self) -> None:
+        link = "https://app.onecli.sh/v/v1?session=s1"
+        parsed = parse_gateway_error(
+            {
+                "error": "manual_approval_denied",
+                "message": "Nobody answered this request in time. Nothing was sent.",
+                "reason": "expired",
+                "approval_id": "apr_5",
+                "url": link,
+            }
+        )
+        assert parsed is not None
+        assert parsed["error"] == "manual_approval_denied"
+        if parsed["error"] == "manual_approval_denied":
+            assert parsed["reason"] == "expired"
+            assert parsed["approval_id"] == "apr_5"
+            assert parsed.get("url") == link
 
     def test_narrows_approval_pending_to_the_id_the_link_and_the_end_of_the_wait(self) -> None:
         parsed = parse_gateway_error(

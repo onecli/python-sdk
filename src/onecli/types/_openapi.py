@@ -209,11 +209,15 @@ class AgentSessionHeldCall(Model):
     """
     ISO 8601. After this the call is refused unanswered.
     """
+    has_command: Annotated[bool, Field(alias="hasCommand")]
+    """
+    true: this call came from a command run with onecli exec, so your person can approve the whole command instead of the one call.
+    """
     host: str
     id: str
     kept: bool
     """
-    true: OneCLI kept the call and sends it itself when a person approves. Collect its answer with GET /v2/agent-sessions/me/approvals/{id}. false: your open connection waits for the answer, and the call ends with that connection.
+    true: nothing waits on a connection. OneCLI kept the call and sends it itself when a person approves, unless commandOnly is true: then nothing of the call is kept and OneCLI will not send it. Collect its answer with GET /v2/agent-sessions/me/approvals/{id}. false: your open connection waits for the answer, and the call ends with that connection.
     """
     method: str
     path: str
@@ -504,6 +508,10 @@ class Approval(Model):
     """
     true: OneCLI could not keep this call, and nothing waits for it. approve is refused (409) and always_allow is not offered (422): approve its command, or deny it. Always false when command is null.
     """
+    command_reads_only: Annotated[bool, Field(alias="commandReadsOnly")]
+    """
+    true: this request only reads, so approving its command covers that command's reads only, and its first change asks again. false: approving its command covers every call of it to the same service, or the request has no command.
+    """
     created_at: Annotated[str | None, Field(alias="createdAt")]
     """
     ISO 8601.
@@ -515,7 +523,7 @@ class Approval(Model):
     id: str
     kept: bool
     """
-    true: OneCLI kept the call and sends it itself when it is approved. false: the agent's open connection waits for the answer, and the request ends with that connection.
+    true: nothing waits on a connection. OneCLI kept the call and sends it itself when it is approved, unless commandOnly is true: then nothing of the call is kept and OneCLI will not send it. false: the agent's open connection waits for the answer, and the request ends with that connection.
     """
     request: ApprovalRequest
     send_failure: Annotated[Literal["unreachable"] | None, Field(alias="sendFailure")]
@@ -549,7 +557,7 @@ class ApprovalDecided(Model):
 class ApprovalDecision(Model):
     decision: Annotated[Literal["approve", "deny", "always_allow", "approve_command"], OpenEnum]
     """
-    approve: let this request through. deny: refuse it. always_allow: let it through and stop asking for this tool on this service (admins and the owner only). Not offered for a request with commandOnly true: 422, and nothing is changed. approve_command: approve the whole command this request came from, for one run of it (whoever may approve). That run's calls to the same service go through without asking, for 15 minutes at most. Approved on a read (GET or HEAD), it covers reads only: the first change asks again. Another run, or another command, asks again.
+    approve: let this request through. deny: refuse it. always_allow: let it through and stop asking for this tool on this service (admins and the owner only). Not offered for a request with commandOnly true: 422, and nothing is changed. approve_command: approve the whole command this request came from, for one run of it (whoever may approve). That run's calls to the same service go through without asking, for 15 minutes at most. Approved on a request that only reads (commandReadsOnly true), it covers reads only: the first change asks again. Another run, or another command, asks again.
     """
     vault: str
     """

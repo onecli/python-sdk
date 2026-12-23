@@ -1069,6 +1069,7 @@ class TestTheOwnerPart:
             "sendFailure": None,
             "command": "upload q4.pdf",
             "commandOnly": True,
+            "commandReadsOnly": False,
             "status": "pending",
         }
         record(monkeypatch, in_order(json_answer(200, {"data": [row], "truncated": False})))
