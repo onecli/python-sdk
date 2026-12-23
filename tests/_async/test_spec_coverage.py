@@ -142,6 +142,8 @@ OWNER_CALLS: dict[str, Callable[[AsyncOneCLI], Awaitable[object]]] = {
     ),
     "org_rules.update": lambda oc: oc.org_rules.update("r1", enabled=False),
     "org_rules.delete": lambda oc: oc.org_rules.delete("r1"),
+    "org_mcp_apps.list": lambda oc: oc.org_mcp_apps.list(),
+    "org_mcp_apps.set": lambda oc: oc.org_mcp_apps.set("claude", allowed=False),
     "activity.list": lambda oc: oc.activity.list(
         vault="v1", session="s1", result="blocked", from_=START, to=END, limit=5, cursor="c1"
     ),
@@ -207,10 +209,25 @@ NOT_COVERED: dict[str, str] = {
     "DELETE /v2/me/devices/{id}": "the CLI's own: signs one device out.",
     "DELETE /v2/me/device": "the CLI's own: `onecli logout` signs the calling device out.",
     "GET /v2/agent-sessions/me/approvals": "the CLI's own: `onecli exec` watches held calls.",
+    "GET /v2/agent-sessions/me/gateway-ca": (
+        "no SDK call yet: the gateway's certificates, for a session that holds an older copy."
+    ),
+    "GET /v2/changes": (
+        "signed-in session only: a stream of events for a page that shows requests as they happen."
+    ),
+    "GET /v2/mcp-authorizations/{id}": (
+        "signed-in session only: the page where a person approves a chat app reads its request."
+    ),
+    "PATCH /v2/mcp-authorizations/{id}": (
+        "signed-in session only: a person approves or denies a chat app's request."
+    ),
     "GET /v2/me": "no SDK call yet: who the caller is and their organizations.",
     "PATCH /v2/me": "signed-in session only: a person changes their own name.",
     "PATCH /v2/org": "the owner, signed in: renames the organization.",
     "DELETE /v2/org": "the owner, signed in: deletes the organization.",
+    "GET /v2/org/connections/{id}/connect-fields": (
+        "signed-in session only: what an organization connection's connect form starts from."
+    ),
     "GET /v2/org/apps": (
         "no SDK call yet: the apps that take an OAuth app of the organization's own."
     ),
@@ -235,6 +252,9 @@ NOT_COVERED: dict[str, str] = {
     "DELETE /v2/signups/me": "the CLI's own: deletes the calling key's sign-up.",
     "POST /v2/signups/verify": "the claim page: a signed-in person looks a code up.",
     "POST /v2/signups/{id}/claim": "the claim page: a signed-in person claims a sign-up.",
+    "GET /v2/services/{id}/connect-fields": (
+        "no SDK call yet: what a connected app's connect form starts from."
+    ),
     "GET /v2/skill/{file}": "no SDK call yet: one more file of the skill, as markdown.",
     "GET /v2/vaults/{id}/requested-services": (
         "dashboard only: what agents asked for when a sign-up was claimed into the vault."
@@ -242,6 +262,17 @@ NOT_COVERED: dict[str, str] = {
     "DELETE /v2/vaults/{id}/requested-services": (
         "dashboard only: clears what agents asked for on a vault."
     ),
+    "GET /v2/vaults/{id}/llm-key-order": (
+        "no SDK call yet: the order a vault's LLM keys are tried in."
+    ),
+    "PUT /v2/vaults/{id}/llm-key-order/{provider}": (
+        "no SDK call yet: saves the order of one provider's keys."
+    ),
+    "DELETE /v2/vaults/{id}/llm-key-order/{provider}": (
+        "no SDK call yet: goes back to the default order."
+    ),
+    "GET /v2/vaults/{id}/llm-key-rests": "no SDK call yet: which of a vault's LLM keys rest now.",
+    "DELETE /v2/vaults/{id}/llm-key-rests/{serviceId}": "no SDK call yet: wakes a resting LLM key.",
 }
 
 IdempotencyKey = Literal["takes", "refuses", "none", "unknown"]

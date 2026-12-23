@@ -30,6 +30,7 @@ PINNED: dict[str, list[tuple[str, ...]]] = {
     "AgentSessionServiceKind": [("AgentSessionService", "kind")],
     "IdentityKind": [("OwnIdentity", "identity", "kind"), ("AgentSessionStartingIdentity", "kind")],
     "ApprovalDecision": [("ApprovalDecision", "decision")],
+    "OrgMcpAppId": [("OrgMcpApp", "id"), ("McpApp", "id")],
     "OrgRuleAction": [("OrgRuleCreate", "action"), ("OrgRuleUpdate", "action")],
     "RateLimitWindow": [("OrgRuleCreate", "rateLimitWindow")],
 }

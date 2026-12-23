@@ -60,6 +60,7 @@ VAULT = {
     "memberCount": 1,
     "lastUsedAt": None,
     "createdAt": "2026-11-28T00:00:00Z",
+    "mcpUrl": "https://mcp.test/mcp/v1",
 }
 SELF = {
     "id": "s1",
@@ -1147,9 +1148,11 @@ class TestNoSecretLeaks:
         assert self.leaks("".join(traceback.format_exception(caught.value))) == []
 
 
-class TestKeysOrgRulesActivityAndUsage:
+class TestKeysOrgRulesMcpAppsActivityAndUsage:
     def test_call_their_routes(self, monkeypatch: pytest.MonkeyPatch) -> None:
         rule = {"id": "r1", "name": "Block"}
+        app = {"id": "claude", "name": "Claude", "allowed": True}
+        stopped = {**app, "allowed": False, "endedSessionCount": 2}
         answers = (
             json_answer(200, {"data": [], "nextCursor": None}),
             json_answer(200, {"id": "k1"}),
@@ -1161,6 +1164,8 @@ class TestKeysOrgRulesActivityAndUsage:
             json_answer(200, rule),
             json_answer(200, rule),
             json_answer(204),
+            json_answer(200, {"data": [app], "nextCursor": None}),
+            json_answer(200, stopped),
             json_answer(200, {"data": [], "nextCursor": None}),
             json_answer(200, {"days": 4}),
         )
@@ -1181,6 +1186,8 @@ class TestKeysOrgRulesActivityAndUsage:
         oc.org_rules.get("r1")
         oc.org_rules.update("r1", enabled=False)
         oc.org_rules.delete("r1")
+        assert [wire(a) for a in oc.org_mcp_apps.list()] == [app]
+        assert wire(oc.org_mcp_apps.set("claude", allowed=False)) == stopped
         oc.activity.list(result="blocked", from_=datetime(2026, 1, 1, tzinfo=UTC))
         oc.activity.usage(days=14, vault="v1", session="s1")
         assert lines(calls) == [
@@ -1195,6 +1202,8 @@ class TestKeysOrgRulesActivityAndUsage:
             "GET /v2/org/rules/r1",
             "PATCH /v2/org/rules/r1",
             "DELETE /v2/org/rules/r1",
+            "GET /v2/org/mcp-apps",
+            "PATCH /v2/org/mcp-apps/claude",
             "GET /v2/activity?result=blocked&from=2026-01-01T00%3A00%3A00.000Z",
             "GET /v2/usage?days=14&vault=v1&session=s1",
         ]
@@ -1205,6 +1214,7 @@ class TestKeysOrgRulesActivityAndUsage:
             "targets": [{"kind": "network", "hostPattern": "x.test"}],
         }
         assert calls[8].body == {"enabled": False}
+        assert calls[11].body == {"allowed": False}
 
     def test_a_rules_parts_take_models_python_names_or_api_names(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1612,6 +1622,7 @@ class TestTheSessionsOwnPart:
             "machines",
             "auth_keys",
             "org_rules",
+            "org_mcp_apps",
             "activity",
             "v1",
         )

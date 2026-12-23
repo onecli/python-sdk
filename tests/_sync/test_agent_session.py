@@ -34,13 +34,21 @@ STARTED = {
     "provider": "e2b",
     "runtime": "linux",
     "status": "live",
-    "startedBy": {"via": "key", "person": "Dana", "keyName": "ci", "yourKey": None},
+    "startedBy": {
+        "via": "key",
+        "person": "Dana",
+        "keyName": "ci",
+        "yourKey": None,
+        "identity": None,
+        "mcpApp": None,
+    },
     "services": [
         {"id": "svc_1", "kind": "api_key", "name": "Stripe", "app": None, "shared": False},
         {"id": "svc_2", "kind": "app", "name": "GitHub", "app": "github"},
     ],
     "serviceCount": 2,
     "requestCount": 7,
+    "requestCountCapped": True,
     "createdAt": "2026-12-02T12:00:00.000Z",
     "expiresAt": "2026-12-02T13:00:00.000Z",
     "endedAt": None,
@@ -110,6 +118,7 @@ class TestTheSessionCreateAnswers:
             ("svc_2", "app", "github"),
         ]
         assert (session.service_count, session.request_count) == (2, 7)
+        assert session.request_count_capped is True
         assert session.token == TOKEN
 
     def test_gives_the_sandbox_its_environment_the_setup_line_and_the_hosts(self) -> None:
@@ -162,6 +171,7 @@ class TestTheSessionCreateAnswers:
         assert (session.name, session.vault_id, session.status) == ("", "", "live")
         assert (session.vault, session.started_by, session.services) == (None, None, [])
         assert (session.service_count, session.request_count) == (0, 0)
+        assert session.request_count_capped is False
         no_token = r"^The server's answer had no agent session token that is safe to use\.$"
         with pytest.raises(OneCLIError, match=no_token):
             _ = session.env
