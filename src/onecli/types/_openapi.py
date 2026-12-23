@@ -11,9 +11,13 @@ from onecli.types._base import Model, OpenEnum
 
 
 class Activity(Model):
+    answered_by: Annotated[ActivityAnsweredBy | None, Field(alias="answeredBy")]
+    """
+    Who approved or denied a request held for a person. An answer given with an API key names the key's owner, and a request let through by an approved command names who approved the command. null: approval is neither approved nor denied, or who answered is not known. Never a person's id.
+    """
     approval: Annotated[Literal["approved", "denied", "expired", "cancelled"], OpenEnum] | None
     """
-    How a request held for a person ended: approved (a person approved it: `status` says what came of the request), denied (a person denied it), expired (nobody answered in time) or cancelled (the agent cancelled the request, replaced it, or closed its connection while it waited: nothing was sent). null: the request was not held, it still waits, or how it ended is not known. Never who answered.
+    How a request held for a person ended: approved (a person approved it: `status` says what came of the request), denied (a person denied it), expired (nobody answered in time) or cancelled (the agent cancelled the request, replaced it, or closed its connection while it waited: nothing was sent). null: the request was not held, it still waits, or how it ended is not known.
     """
     created_at: Annotated[str, Field(alias="createdAt")]
     """
@@ -53,6 +57,21 @@ class Activity(Model):
     The HTTP status the agent received.
     """
     vault_id: Annotated[str, Field(alias="vaultId")]
+
+
+class ActivityAnsweredBy(Model):
+    """
+    Who approved or denied a request held for a person. An answer given with an API key names the key's owner, and a request let through by an approved command names who approved the command. null: approval is neither approved nor denied, or who answered is not known. Never a person's id.
+    """
+
+    left: bool
+    """
+    true: the person who answered is no longer an active member.
+    """
+    person: str | None
+    """
+    The name of who answered, or their email. null: they were removed from the organization, or their account is gone.
+    """
 
 
 class ActivityService(Model):
