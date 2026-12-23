@@ -120,11 +120,20 @@ class AgentSessionCallOutcome(Model):
     true: the call was a GET or HEAD that its service answered with a status under 400, and the answer's body was kept. The same call sent again gets this same answer every time until expiresAt, and no person is asked. DELETE on this call drops the answer, and the same call sent again is then a new call. false for every other state and answer.
     """
     state: Annotated[
-        Literal["waiting", "sending", "answered", "denied", "expired", "cancelled", "unknown"],
+        Literal[
+            "waiting",
+            "sending",
+            "answered",
+            "denied",
+            "expired",
+            "cancelled",
+            "command_approved",
+            "unknown",
+        ],
         OpenEnum,
     ]
     """
-    waiting: a person has not answered yet. sending: approved and on its way. answered: answer holds what came back. denied: a person refused it. expired: nobody answered in time. cancelled: you cancelled it. unknown: it was approved and sent and no answer came back, so it may have run. Check before you send it again.
+    waiting: a person has not answered yet. sending: approved and on its way. answered: answer holds what came back. denied: a person refused it. expired: nobody answered in time. cancelled: you cancelled it. command_approved: your person approved the whole command, and nothing was sent. Run the command again. unknown: it was approved and sent and no answer came back, so it may have run. Check before you send it again.
     """
 
 
@@ -483,6 +492,10 @@ class Approval(Model):
     """
     The app the request is for. null: not a known app.
     """
+    command: str | None
+    """
+    The command line the request came from, when the agent ran it with onecli exec: text the agent wrote, to read before answering. Set: approve_command can answer this request. null: the request carries no command.
+    """
     created_at: Annotated[str | None, Field(alias="createdAt")]
     """
     ISO 8601.
@@ -526,9 +539,9 @@ class ApprovalDecided(Model):
 
 
 class ApprovalDecision(Model):
-    decision: Annotated[Literal["approve", "deny", "always_allow"], OpenEnum]
+    decision: Annotated[Literal["approve", "deny", "always_allow", "approve_command"], OpenEnum]
     """
-    approve: let this request through. deny: refuse it. always_allow: let it through and stop asking for this tool on this service (admins and the owner only).
+    approve: let this request through. deny: refuse it. always_allow: let it through and stop asking for this tool on this service (admins and the owner only). approve_command: approve the whole command this request came from, for one run of it (whoever may approve). That run's calls to the same service go through without asking, for 15 minutes at most. Approved on a read (GET or HEAD), it covers reads only: the first change asks again. Another run, or another command, asks again.
     """
     vault: str
     """
