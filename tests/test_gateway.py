@@ -203,6 +203,30 @@ class TestParseGatewayError:
     def test_rejects_ordinary_provider_errors_and_non_objects(self, body: object) -> None:
         assert parse_gateway_error(body) is None
 
+    def test_returns_the_gateways_own_error_out_of_a_providers_format(self) -> None:
+        own = {
+            "error": "approval_pending",
+            "message": f"A person must approve this call. {DASH}/approve/v1/s1",
+            "approval_id": "ap-1",
+            "url": f"{DASH}/approve/v1/s1",
+            "expires_at": "2026-01-01T00:15:00Z",
+        }
+        google = {"error": {"code": 403, "message": own["message"]}, "onecli": own}
+        assert parse_gateway_error(google) is own
+        # Slack's own ``error`` is a code of the gateway's, with no message beside it.
+        assert parse_gateway_error({"ok": False, "error": own["error"], "onecli": own}) is own
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"onecli": None, "error": "bad_gateway", "message": "x"},
+            {"onecli": "bad_gateway"},
+            {"onecli": {"error": "nope", "message": "x"}},
+        ],
+    )
+    def test_rejects_a_providers_own_onecli_field(self, body: object) -> None:
+        assert parse_gateway_error(body) is None
+
     def test_exports_the_two_protocol_header_names(self) -> None:
         assert SERVICE_ID_HEADER == "x-onecli-service-id"
         assert SERVICES_HEADER == "x-onecli-services"

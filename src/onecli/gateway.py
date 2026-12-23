@@ -699,6 +699,12 @@ def parse_gateway_error(body: object) -> GatewayError | None:
     ``message``, so a provider body that only shares a code name, like
     ``{"error": "rate_limited"}``, is not taken for one.
 
+    For a provider whose clients read errors in a format of their own (Google,
+    Stripe, Slack and others), the gateway answers in that format and puts its
+    own error under ``onecli``. That is the one returned here. Slack's comes
+    with status 200, as every error of Slack's does, so there read the body
+    whatever the status.
+
     ```python
     response = httpx.get("https://gmail.googleapis.com/gmail/v1/users/me")
     if response.is_error:
@@ -711,9 +717,14 @@ def parse_gateway_error(body: object) -> GatewayError | None:
     if not isinstance(body, dict):
         return None
     fields = cast("dict[str, object]", body)
+    if "onecli" in fields:
+        own = fields["onecli"]
+        if not isinstance(own, dict):
+            return None
+        fields = cast("dict[str, object]", own)
     code = fields.get("error")
     if not isinstance(code, str) or not isinstance(fields.get("message"), str):
         return None
     if code not in GATEWAY_ERROR_CODES:
         return None
-    return cast("GatewayError", body)
+    return cast("GatewayError", fields)
