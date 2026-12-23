@@ -94,6 +94,31 @@ def test_a_calls_outcome_can_say_that_its_command_was_approved() -> None:
     assert outcome.read_again is False
 
 
+def test_a_sessions_waiting_call_says_whether_it_has_a_command() -> None:
+    call = {
+        "id": "3f9a1c52-7b0e-4d6a-9c1f-5e2b8a7d4c10",
+        "method": "POST",
+        "host": "api.example.com:443",
+        "path": "/v1/refunds",
+        "createdAt": "2026-12-22T10:00:00.000Z",
+        "expiresAt": "2026-12-22T10:15:00.000Z",
+        "kept": True,
+        "state": "waiting",
+        "commandOnly": False,
+        "hasCommand": True,
+    }
+    listed = _openapi.AgentSessionHeldCallList.model_validate(
+        {
+            "data": [call, {**call, "id": "c2", "hasCommand": False}],
+            "nextCursor": None,
+            "approveUrl": "https://app.onecli.sh/approve/krhfdidgdklvzgkh/8d2f6b1e-4c7a-4e3b-a915-62f0d8c3b7e4",
+        }
+    )
+    # Its person can approve the whole command of the first, and only the call of the second.
+    assert [held.has_command for held in listed.data] == [True, False]
+    assert [held.command_only for held in listed.data] == [False, False]
+
+
 def test_a_session_has_four_statuses_and_paused_is_one() -> None:
     assert typing.get_args(types.AgentSessionStatus) == ("live", "paused", "expired", "ended")
 

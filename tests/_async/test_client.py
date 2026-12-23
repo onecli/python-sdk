@@ -1072,14 +1072,18 @@ class TestTheOwnerPart:
             "commandReadsOnly": False,
             "status": "pending",
         }
-        record(monkeypatch, in_order(json_answer(200, {"data": [row], "truncated": False})))
-        (waiting,) = (await owner().approvals.list(vault="v1")).data
+        # A read of the same command: approving the command there covers its reads only.
+        read = {**row, "id": "p2", "commandOnly": False, "commandReadsOnly": True}
+        record(monkeypatch, in_order(json_answer(200, {"data": [row, read], "truncated": False})))
+        waiting, reading = (await owner().approvals.list(vault="v1")).data
         assert (waiting.command, waiting.command_only, waiting.kept, waiting.state) == (
             "upload q4.pdf",
             True,
             True,
             "waiting",
         )
+        assert (waiting.command_reads_only, reading.command_reads_only) == (False, True)
+        assert reading.command_only is False
 
     async def test_refuses_an_empty_id_before_any_call(
         self, monkeypatch: pytest.MonkeyPatch
