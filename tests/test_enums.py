@@ -128,3 +128,38 @@ def test_an_activity_row_says_how_a_held_request_ended_cancelled_too() -> None:
     ended = [value for part in typing.get_args(approval) for value in typing.get_args(part)]
     assert ended == ["approved", "denied", "expired", "cancelled"]
     assert ended == [value for value in spec_enum("Activity", "approval") if value is not None]
+
+
+def test_an_activity_row_says_who_answered() -> None:
+    row: dict[str, Any] = {
+        "id": "r1",
+        "createdAt": "2026-12-22T10:00:00.000Z",
+        "vaultId": "v1",
+        "sessionId": "s1",
+        "sessionName": "nightly",
+        "method": "POST",
+        "host": "api.example.com",
+        "path": "/v1/refunds",
+        "provider": "",
+        "status": 200,
+        "latencyMs": 120,
+        "result": "approval",
+        "approval": "approved",
+        "answeredBy": {"person": "Jane Doe", "left": False},
+        "serviceIds": [],
+        "services": [],
+    }
+    answered = types.Activity.model_validate(row).answered_by
+    assert answered is not None
+    assert (answered.person, answered.left) == ("Jane Doe", False)
+    # Somebody removed from the organization has no name to give.
+    gone = types.Activity.model_validate(
+        {**row, "answeredBy": {"person": None, "left": True}}
+    ).answered_by
+    assert gone is not None
+    assert (gone.person, gone.left) == (None, True)
+    assert types.Activity.model_validate({**row, "answeredBy": None}).answered_by is None
+    # Always there: a row without it is not one the API sends.
+    del row["answeredBy"]
+    with pytest.raises(ValueError, match="answeredBy"):
+        types.Activity.model_validate(row)
