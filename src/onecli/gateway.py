@@ -7,6 +7,10 @@ Agent requests reach providers through the gateway, so these bodies arrive on
 ordinary HTTP responses inside agent code. Most carry ``x-should-retry:
 false``: an unchanged retry will not succeed, and the fix is the one the body
 names (add the service header, ask for the service, open the URL).
+
+Where a body says the request went out without a credential, that is the
+proxy. A call by address (``<gateway>/r/<host>/<path>``) is not sent: it
+answers 403 with the same fields.
 """
 
 from __future__ import annotations
