@@ -197,6 +197,10 @@ class AgentSessionDetails(Model):
 
 
 class AgentSessionHeldCall(Model):
+    command_only: Annotated[bool, Field(alias="commandOnly")]
+    """
+    true: OneCLI could not keep this call, and nothing waits for it, so OneCLI will not send it. Your person approves the whole command, or denies it. Once they approved, run the same command again.
+    """
     created_at: Annotated[str | None, Field(alias="createdAt")]
     """
     ISO 8601. When the call was made.
@@ -496,6 +500,10 @@ class Approval(Model):
     """
     The command line the request came from, when the agent ran it with onecli exec: text the agent wrote, to read before answering. Set: approve_command can answer this request. null: the request carries no command.
     """
+    command_only: Annotated[bool, Field(alias="commandOnly")]
+    """
+    true: OneCLI could not keep this call, and nothing waits for it. approve is refused (409) and always_allow is not offered (422): approve its command, or deny it. Always false when command is null.
+    """
     created_at: Annotated[str | None, Field(alias="createdAt")]
     """
     ISO 8601.
@@ -541,7 +549,7 @@ class ApprovalDecided(Model):
 class ApprovalDecision(Model):
     decision: Annotated[Literal["approve", "deny", "always_allow", "approve_command"], OpenEnum]
     """
-    approve: let this request through. deny: refuse it. always_allow: let it through and stop asking for this tool on this service (admins and the owner only). approve_command: approve the whole command this request came from, for one run of it (whoever may approve). That run's calls to the same service go through without asking, for 15 minutes at most. Approved on a read (GET or HEAD), it covers reads only: the first change asks again. Another run, or another command, asks again.
+    approve: let this request through. deny: refuse it. always_allow: let it through and stop asking for this tool on this service (admins and the owner only). Not offered for a request with commandOnly true: 422, and nothing is changed. approve_command: approve the whole command this request came from, for one run of it (whoever may approve). That run's calls to the same service go through without asking, for 15 minutes at most. Approved on a read (GET or HEAD), it covers reads only: the first change asks again. Another run, or another command, asks again.
     """
     vault: str
     """

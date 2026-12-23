@@ -1043,6 +1043,43 @@ class TestTheOwnerPart:
             "unreachable",
         )
 
+    async def test_a_waiting_request_says_whether_only_its_command_can_be_approved(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # OneCLI could not keep this call: approve is refused on it.
+        row: dict[str, object] = {
+            "id": "p1",
+            "vaultId": "v1",
+            "sessionId": "ses_1",
+            "sessionName": "box",
+            "app": None,
+            "serviceId": None,
+            "tool": None,
+            "request": {
+                "method": "PUT",
+                "host": "uploads.example.com",
+                "path": "/reports/q4.pdf",
+                "action": None,
+                "details": [],
+            },
+            "createdAt": "2026-12-22T10:00:00.000Z",
+            "expiresAt": "2026-12-22T10:15:00.000Z",
+            "kept": True,
+            "state": "waiting",
+            "sendFailure": None,
+            "command": "upload q4.pdf",
+            "commandOnly": True,
+            "status": "pending",
+        }
+        record(monkeypatch, in_order(json_answer(200, {"data": [row], "truncated": False})))
+        (waiting,) = (await owner().approvals.list(vault="v1")).data
+        assert (waiting.command, waiting.command_only, waiting.kept, waiting.state) == (
+            "upload q4.pdf",
+            True,
+            True,
+            "waiting",
+        )
+
     async def test_refuses_an_empty_id_before_any_call(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
