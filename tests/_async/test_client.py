@@ -387,7 +387,8 @@ class TestTheOwnerPart:
         calls = record(monkeypatch, in_order(*answers))
         oc = owner()
         assert [wire(v) for v in (await oc.vaults.list(q="pr", limit=5)).data] == [VAULT]
-        await oc.vaults.create(name="Prod", idempotency_key="k1")
+        created = await oc.vaults.create(name="Prod", idempotency_key="k1")
+        assert created.mcp_url == "https://mcp.test/mcp/v1"
         await oc.vaults.rename("v1", name="Prod2")
         await oc.vaults.delete("v/1")
         assert lines(calls) == [
@@ -915,6 +916,30 @@ class TestTheOwnerPart:
             {"noExpiry": True},
         ]
         assert calls[6].body is None
+
+    async def test_agent_sessions_name_the_chat_app_that_started_one_over_mcp(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        started_by = {
+            "via": "mcp",
+            "person": "Dana",
+            "keyName": None,
+            "yourKey": None,
+            "identity": None,
+            "mcpApp": {"id": "claude", "name": "Claude"},
+        }
+        answers = (
+            json_answer(200, {"data": [{**SUMMARY, "startedBy": started_by}], "nextCursor": None}),
+            json_answer(200, {**SESSION, "startedBy": started_by}),
+        )
+        record(monkeypatch, in_order(*answers))
+        sessions = owner().agent_sessions
+        listed = (await sessions.list()).data[0]
+        for session in (listed, await sessions.get("s1")):
+            assert session.started_by.via == "mcp"
+            assert session.started_by.mcp_app is not None
+            assert session.started_by.mcp_app.id == "claude"
+            assert session.started_by.mcp_app.name == "Claude"
 
     async def test_agent_sessions_list_gives_a_paused_session_under_live(
         self, monkeypatch: pytest.MonkeyPatch
