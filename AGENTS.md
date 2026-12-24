@@ -100,8 +100,8 @@ CI runs them on Python 3.11 to 3.15. Development uses 3.14 (`.python-version`).
   branch ruleset requires, even when the new commits add no release notes.
 - Greptile does not review the release pull request, so
   `release-pr-check.yml` writes the required `Greptile Review` check on it,
-  and only when it changes nothing but release files. A new file in
-  `extra-files` goes on that workflow's list too. Never name a job
+  and only when it changes nothing but the changelog and the version. A new
+  file in `extra-files` goes on that workflow's list too. Never name a job
   `Greptile Review`: it would count as the review.
 - Merging the release pull request tags `vX.Y.Z`. `publish.yml` then builds
   and tests with no rights, and a second job publishes to PyPI by trusted
