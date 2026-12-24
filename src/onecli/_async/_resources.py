@@ -36,6 +36,9 @@ from onecli.types import (
     LlmProvider,
     Machine,
     NewAuthKey,
+    OrgMcpApp,
+    OrgMcpAppChange,
+    OrgMcpAppId,
     OrgRule,
     OrgRuleAction,
     OrgRuleCondition,
@@ -73,6 +76,7 @@ __all__ = [
     "AsyncAuthKeys",
     "AsyncKeys",
     "AsyncMachines",
+    "AsyncOrgMcpApps",
     "AsyncOrgRules",
     "AsyncServiceReads",
     "AsyncServices",
@@ -1782,6 +1786,44 @@ class AsyncOrgRules:
         await self._http.json(
             "DELETE", f"/v2/org/rules/{seg(rule_id)}", timeout=timeout, max_retries=max_retries
         )
+
+
+class AsyncOrgMcpApps:
+    """The chat apps that may connect to the organization's vaults over MCP."""
+
+    def __init__(self, http: AsyncHttp) -> None:
+        self._http = http
+
+    async def list(
+        self, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> builtins.list[OrgMcpApp]:
+        """Every known chat app, and ``other`` for the rest, each with whether it may connect."""
+        data = await self._http.json(
+            "GET", "/v2/org/mcp-apps", timeout=timeout, max_retries=max_retries
+        )
+        return decode(builtins.list[OrgMcpApp], _data_of(data))
+
+    async def set(
+        self,
+        app_id: OrgMcpAppId,
+        *,
+        allowed: bool,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> OrgMcpAppChange:
+        """Let a chat app connect, or stop it. Admins only.
+
+        ``allowed=False`` ends every agent session the app started in the
+        organization, at once: ``ended_session_count`` says how many.
+        """
+        data = await self._http.json(
+            "PATCH",
+            f"/v2/org/mcp-apps/{seg(app_id)}",
+            body={"allowed": allowed},
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return decode(OrgMcpAppChange, data)
 
 
 class AsyncActivities:

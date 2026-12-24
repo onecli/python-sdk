@@ -20,6 +20,7 @@ from onecli._async._resources import (
     AsyncAuthKeys,
     AsyncKeys,
     AsyncMachines,
+    AsyncOrgMcpApps,
     AsyncOrgRules,
     AsyncServiceReads,
     AsyncServices,
@@ -484,6 +485,7 @@ class AsyncOneCLI(_AsyncPart):
     machines: AsyncMachines
     auth_keys: AsyncAuthKeys
     org_rules: AsyncOrgRules
+    org_mcp_apps: AsyncOrgMcpApps
     activity: AsyncActivities
 
     def __init__(
@@ -546,6 +548,7 @@ class AsyncOneCLI(_AsyncPart):
         self.machines = AsyncMachines(self._http)
         self.auth_keys = AsyncAuthKeys(self._http)
         self.org_rules = AsyncOrgRules(self._http)
+        self.org_mcp_apps = AsyncOrgMcpApps(self._http)
         self.activity = AsyncActivities(self._http)
 
     identity: ClassVar[type[AsyncOneCLIIdentity]] = AsyncOneCLIIdentity

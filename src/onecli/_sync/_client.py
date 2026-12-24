@@ -32,6 +32,7 @@ from onecli._sync._resources import (
     AuthKeys,
     Keys,
     Machines,
+    OrgMcpApps,
     OrgRules,
     ServiceReads,
     Services,
@@ -481,6 +482,7 @@ class OneCLI(_AsyncPart):
     machines: Machines
     auth_keys: AuthKeys
     org_rules: OrgRules
+    org_mcp_apps: OrgMcpApps
     activity: Activities
 
     def __init__(
@@ -543,6 +545,7 @@ class OneCLI(_AsyncPart):
         self.machines = Machines(self._http)
         self.auth_keys = AuthKeys(self._http)
         self.org_rules = OrgRules(self._http)
+        self.org_mcp_apps = OrgMcpApps(self._http)
         self.activity = Activities(self._http)
 
     identity: ClassVar[type[OneCLIIdentity]] = OneCLIIdentity
