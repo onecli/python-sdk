@@ -1036,6 +1036,81 @@ class TestTheOwnerPart:
         assert lines(calls) == ["GET /v2/approvals?vault=v1", "PATCH /v2/approvals/p1"]
         assert calls[1].body == {"vault": "v1", "decision": "approve"}
 
+    async def test_a_waiting_request_says_whether_it_was_kept_and_where_it_stands(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        row: dict[str, object] = {
+            "id": "p1",
+            "vaultId": "v1",
+            "sessionId": "ses_1",
+            "sessionName": "box",
+            "app": None,
+            "serviceId": None,
+            "tool": None,
+            "request": {
+                "method": "POST",
+                "host": "api.stripe.com",
+                "path": "/v1/refunds",
+                "action": None,
+                "details": [],
+            },
+            "createdAt": "2026-12-22T10:00:00.000Z",
+            "expiresAt": "2026-12-22T10:15:00.000Z",
+            "kept": True,
+            "state": "sending",
+            "sendFailure": "unreachable",
+            "status": "pending",
+        }
+        record(monkeypatch, in_order(json_answer(200, {"data": [row], "truncated": False})))
+        (waiting,) = (await owner().approvals.list(vault="v1")).data
+        assert (waiting.kept, waiting.state, waiting.send_failure) == (
+            True,
+            "sending",
+            "unreachable",
+        )
+
+    async def test_a_waiting_request_says_whether_only_its_command_can_be_approved(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # OneCLI could not keep this call: approve is refused on it.
+        row: dict[str, object] = {
+            "id": "p1",
+            "vaultId": "v1",
+            "sessionId": "ses_1",
+            "sessionName": "box",
+            "app": None,
+            "serviceId": None,
+            "tool": None,
+            "request": {
+                "method": "PUT",
+                "host": "uploads.example.com",
+                "path": "/reports/q4.pdf",
+                "action": None,
+                "details": [],
+            },
+            "createdAt": "2026-12-22T10:00:00.000Z",
+            "expiresAt": "2026-12-22T10:15:00.000Z",
+            "kept": True,
+            "state": "waiting",
+            "sendFailure": None,
+            "command": "upload q4.pdf",
+            "commandOnly": True,
+            "commandReadsOnly": False,
+            "status": "pending",
+        }
+        # A read of the same command: approving the command there covers its reads only.
+        read = {**row, "id": "p2", "commandOnly": False, "commandReadsOnly": True}
+        record(monkeypatch, in_order(json_answer(200, {"data": [row, read], "truncated": False})))
+        waiting, reading = (await owner().approvals.list(vault="v1")).data
+        assert (waiting.command, waiting.command_only, waiting.kept, waiting.state) == (
+            "upload q4.pdf",
+            True,
+            True,
+            "waiting",
+        )
+        assert (waiting.command_reads_only, reading.command_reads_only) == (False, True)
+        assert reading.command_only is False
+
     async def test_refuses_an_empty_id_before_any_call(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

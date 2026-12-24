@@ -271,7 +271,7 @@ IdentityKind = Literal["machine", "device"]
 """``machine``: a machine identity, which belongs to one vault and reaches that
 vault. ``device``: a person's device, made by ``onecli login``, which reaches
 the vaults its person can use."""
-ApprovalDecision = Literal["approve", "deny", "always_allow"]
+ApprovalDecision = Literal["approve", "deny", "always_allow", "approve_command"]
 ActivityResult = Literal["allowed", "blocked", "approval", "rate_limited"]
 SessionCheckDecision = Literal[
     "allowed", "blocked", "needs_approval", "no_service", "destination_refused", "unknown"

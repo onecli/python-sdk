@@ -208,7 +208,16 @@ NOT_COVERED: dict[str, str] = {
     "PATCH /v2/me/devices/{id}": "the CLI's own: renames a device.",
     "DELETE /v2/me/devices/{id}": "the CLI's own: signs one device out.",
     "DELETE /v2/me/device": "the CLI's own: `onecli logout` signs the calling device out.",
-    "GET /v2/agent-sessions/me/approvals": "the CLI's own: `onecli exec` watches held calls.",
+    "GET /v2/agent-sessions/me/approvals": (
+        "the CLI's own: `onecli approvals` lists the session's calls that wait."
+    ),
+    "GET /v2/agent-sessions/me/approvals/{id}": (
+        "the CLI's own: `onecli approvals wait` collects a call's outcome."
+    ),
+    "DELETE /v2/agent-sessions/me/approvals/{id}": (
+        "the CLI's own: `onecli approvals cancel` cancels a waiting call, "
+        "or drops a read's kept answer."
+    ),
     "GET /v2/agent-sessions/me/gateway-ca": (
         "no SDK call yet: the gateway's certificates, for a session that holds an older copy."
     ),

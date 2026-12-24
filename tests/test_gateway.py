@@ -203,6 +203,30 @@ class TestParseGatewayError:
     def test_rejects_ordinary_provider_errors_and_non_objects(self, body: object) -> None:
         assert parse_gateway_error(body) is None
 
+    def test_returns_the_gateways_own_error_out_of_a_providers_format(self) -> None:
+        own = {
+            "error": "approval_pending",
+            "message": f"A person must approve this call. {DASH}/approve/v1/s1",
+            "approval_id": "ap-1",
+            "url": f"{DASH}/approve/v1/s1",
+            "expires_at": "2026-01-01T00:15:00Z",
+        }
+        google = {"error": {"code": 403, "message": own["message"]}, "onecli": own}
+        assert parse_gateway_error(google) is own
+        # Slack's own ``error`` is a code of the gateway's, with no message beside it.
+        assert parse_gateway_error({"ok": False, "error": own["error"], "onecli": own}) is own
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"onecli": None, "error": "bad_gateway", "message": "x"},
+            {"onecli": "bad_gateway"},
+            {"onecli": {"error": "nope", "message": "x"}},
+        ],
+    )
+    def test_rejects_a_providers_own_onecli_field(self, body: object) -> None:
+        assert parse_gateway_error(body) is None
+
     def test_exports_the_two_protocol_header_names(self) -> None:
         assert SERVICE_ID_HEADER == "x-onecli-service-id"
         assert SERVICES_HEADER == "x-onecli-services"
@@ -266,6 +290,35 @@ REST: list[dict[str, object]] = [
         "error": "manual_approval_denied",
         "message": "The reviewer declined this approval request.",
         "reason": "declined",
+        "approval_id": "apr_1",
+    },
+    {
+        "error": "approval_pending",
+        "message": "This request waits for your person's approval. Nothing was sent yet.",
+        "approval_id": "apr_1",
+        "url": "https://app.onecli.sh/v/v1?session=s1",
+        "expires_at": "2026-12-22T10:15:00Z",
+    },
+    {
+        "error": "approval_answer_too_large",
+        "message": "This request was approved and sent, and the answer was too large.",
+        "approval_id": "apr_1",
+        "status": 200,
+    },
+    {
+        "error": "too_many_pending_approvals",
+        "message": "This agent session has 50 requests waiting for approval. "
+        "This one was not kept.",
+        "url": "https://app.onecli.sh/v/v1?session=s1",
+    },
+    {
+        "error": "approval_result_unknown",
+        "message": "This request was approved and sent, and no answer came back. It may have run.",
+        "approval_id": "apr_1",
+    },
+    {
+        "error": "approval_cancelled",
+        "message": "This request was cancelled before a person answered. Nothing was sent.",
         "approval_id": "apr_1",
     },
     {
@@ -397,6 +450,98 @@ class TestTheRestOfTheGatewaysCodes:
         if parsed["error"] == "manual_approval_denied":
             assert parsed["reason"] == "expired"
             assert parsed["approval_id"] == "apr_2"
+            assert "url" not in parsed
+
+    def test_narrows_manual_approval_denied_to_the_link_of_a_request_that_waited(self) -> None:
+        link = "https://app.onecli.sh/v/v1?session=s1"
+        parsed = parse_gateway_error(
+            {
+                "error": "manual_approval_denied",
+                "message": "Nobody answered this request in time. Nothing was sent.",
+                "reason": "expired",
+                "approval_id": "apr_5",
+                "url": link,
+            }
+        )
+        assert parsed is not None
+        assert parsed["error"] == "manual_approval_denied"
+        if parsed["error"] == "manual_approval_denied":
+            assert parsed["reason"] == "expired"
+            assert parsed["approval_id"] == "apr_5"
+            assert parsed.get("url") == link
+
+    def test_narrows_approval_pending_to_the_id_the_link_and_the_end_of_the_wait(self) -> None:
+        parsed = parse_gateway_error(
+            {
+                "error": "approval_pending",
+                "message": "This request waits for your person's approval. Nothing was sent yet.",
+                "approval_id": "apr_3",
+                "url": "https://app.onecli.sh/v/v1?session=s1",
+                "expires_at": "2026-12-22T10:15:00Z",
+            }
+        )
+        assert parsed is not None
+        assert parsed["error"] == "approval_pending"
+        if parsed["error"] == "approval_pending":
+            assert parsed["approval_id"] == "apr_3"
+            assert parsed["url"] == "https://app.onecli.sh/v/v1?session=s1"
+            assert parsed["expires_at"] == "2026-12-22T10:15:00Z"
+
+    def test_narrows_approval_answer_too_large_to_the_services_own_status(self) -> None:
+        parsed = parse_gateway_error(
+            {
+                "error": "approval_answer_too_large",
+                "message": "This request was approved and sent, and the answer was too large.",
+                "approval_id": "apr_4",
+                "status": 200,
+            }
+        )
+        assert parsed is not None
+        assert parsed["error"] == "approval_answer_too_large"
+        if parsed["error"] == "approval_answer_too_large":
+            assert parsed["approval_id"] == "apr_4"
+            assert parsed["status"] == 200
+
+    def test_narrows_too_many_pending_approvals_to_the_link_for_a_person(self) -> None:
+        parsed = parse_gateway_error(
+            {
+                "error": "too_many_pending_approvals",
+                "message": "This agent session has 50 requests waiting for approval. "
+                "This one was not kept.",
+                "url": "https://app.onecli.sh/v/v1?session=s1",
+            }
+        )
+        assert parsed is not None
+        assert parsed["error"] == "too_many_pending_approvals"
+        if parsed["error"] == "too_many_pending_approvals":
+            assert parsed["url"] == "https://app.onecli.sh/v/v1?session=s1"
+
+    def test_narrows_approval_result_unknown_to_the_id_of_the_call(self) -> None:
+        parsed = parse_gateway_error(
+            {
+                "error": "approval_result_unknown",
+                "message": "This request was approved and sent, and no answer came back. "
+                "It may have run.",
+                "approval_id": "apr_5",
+            }
+        )
+        assert parsed is not None
+        assert parsed["error"] == "approval_result_unknown"
+        if parsed["error"] == "approval_result_unknown":
+            assert parsed["approval_id"] == "apr_5"
+
+    def test_narrows_approval_cancelled_to_the_id_of_the_call(self) -> None:
+        parsed = parse_gateway_error(
+            {
+                "error": "approval_cancelled",
+                "message": "This request was cancelled before a person answered. Nothing was sent.",
+                "approval_id": "apr_6",
+            }
+        )
+        assert parsed is not None
+        assert parsed["error"] == "approval_cancelled"
+        if parsed["error"] == "approval_cancelled":
+            assert parsed["approval_id"] == "apr_6"
 
 
 GATEWAY_SRC = os.environ.get("ONECLI_GATEWAY_SRC", "")

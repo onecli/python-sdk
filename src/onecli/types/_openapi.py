@@ -11,9 +11,13 @@ from onecli.types._base import Model, OpenEnum
 
 
 class Activity(Model):
-    approval: Annotated[Literal["approved", "denied", "expired"], OpenEnum] | None
+    answered_by: Annotated[ActivityAnsweredBy | None, Field(alias="answeredBy")]
     """
-    How a request held for a person ended: approved (a person approved it: `status` says what came of the request), denied (a person denied it) or expired (nobody answered in time). null: the request was not held, it still waits, or how it ended is not known. Never who answered.
+    Who approved or denied a request held for a person. An answer given with an API key names the key's owner, and a request let through by an approved command names who approved the command. null: approval is neither approved nor denied, or who answered is not known. Never a person's id.
+    """
+    approval: Annotated[Literal["approved", "denied", "expired", "cancelled"], OpenEnum] | None
+    """
+    How a request held for a person ended: approved (a person approved it: `status` says what came of the request), denied (a person denied it), expired (nobody answered in time) or cancelled (the agent cancelled the request, replaced it, or closed its connection while it waited: nothing was sent). null: the request was not held, it still waits, or how it ended is not known.
     """
     created_at: Annotated[str, Field(alias="createdAt")]
     """
@@ -55,6 +59,21 @@ class Activity(Model):
     vault_id: Annotated[str, Field(alias="vaultId")]
 
 
+class ActivityAnsweredBy(Model):
+    """
+    Who approved or denied a request held for a person. An answer given with an API key names the key's owner, and a request let through by an approved command names who approved the command. null: approval is neither approved nor denied, or who answered is not known. Never a person's id.
+    """
+
+    left: bool
+    """
+    true: the person who answered is no longer an active member.
+    """
+    person: str | None
+    """
+    The name of who answered, or their email. null: they were removed from the organization, or their account is gone.
+    """
+
+
 class ActivityService(Model):
     id: str
     name: str
@@ -66,6 +85,75 @@ class AddedBy(Model):
     """
 
     name: str
+
+
+class AgentSessionCallAnswer(Model):
+    """
+    Set only when state is answered: the service's answer to your call, or OneCLI's own refusal when the call was refused as it was sent. null otherwise.
+    """
+
+    body: str
+    """
+    The answer's body, as bodyEncoding says. Empty when bodyKept is false.
+    """
+    body_encoding: Annotated[
+        Annotated[Literal["utf8", "base64"], OpenEnum], Field(alias="bodyEncoding")
+    ]
+    body_kept: Annotated[bool, Field(alias="bodyKept")]
+    """
+    false: the answer's body was not kept. Either it was larger than 1 MiB, and its status and headers were kept. Or the organization's kept calls already held as much as they may, and only its status was kept.
+    """
+    headers: dict[str, str]
+    """
+    The answer's headers, their names in lower case. Several values of one header are joined with a comma and a space.
+    """
+    status: int
+    """
+    The HTTP status.
+    """
+
+
+class AgentSessionCallOutcome(Model):
+    answer: AgentSessionCallAnswer | None
+    approve_url: Annotated[str, Field(alias="approveUrl")]
+    """
+    The page where a person approves or denies the call, the same address as approveUrl on GET /v2/agent-sessions/me.
+    """
+    created_at: Annotated[str, Field(alias="createdAt")]
+    """
+    ISO 8601. When the call was made.
+    """
+    expires_at: Annotated[str, Field(alias="expiresAt")]
+    """
+    ISO 8601. While waiting or sending: when it can no longer be approved. Otherwise: when this record is dropped.
+    """
+    host: str
+    id: str
+    method: str
+    path: str
+    """
+    The path you asked for, as you sent it.
+    """
+    read_again: Annotated[bool, Field(alias="readAgain")]
+    """
+    true: the call was a GET or HEAD that its service answered with a status under 400, and the answer's body was kept. The same call sent again gets this same answer every time until expiresAt, and no person is asked. DELETE on this call drops the answer, and the same call sent again is then a new call. false for every other state and answer.
+    """
+    state: Annotated[
+        Literal[
+            "waiting",
+            "sending",
+            "answered",
+            "denied",
+            "expired",
+            "cancelled",
+            "command_approved",
+            "unknown",
+        ],
+        OpenEnum,
+    ]
+    """
+    waiting: a person has not answered yet. sending: approved and on its way. answered: answer holds what came back. denied: a person refused it. expired: nobody answered in time. cancelled: you cancelled it. command_approved: your person approved the whole command, and nothing was sent. Run the command again. unknown: it was approved and sent and no answer came back, so it may have run. Check before you send it again.
+    """
 
 
 class AgentSessionDetails(Model):
@@ -139,20 +227,36 @@ class AgentSessionGatewayCa(Model):
 
 
 class AgentSessionHeldCall(Model):
+    command_only: Annotated[bool, Field(alias="commandOnly")]
+    """
+    true: OneCLI could not keep this call, and nothing waits for it, so OneCLI will not send it. Your person approves the whole command, or denies it. Once they approved, run the same command again.
+    """
     created_at: Annotated[str | None, Field(alias="createdAt")]
     """
-    ISO 8601. When the gateway held the call.
+    ISO 8601. When the call was made.
     """
     expires_at: Annotated[str | None, Field(alias="expiresAt")]
     """
     ISO 8601. After this the call is refused unanswered.
     """
+    has_command: Annotated[bool, Field(alias="hasCommand")]
+    """
+    true: this call came from a command run with onecli exec, so your person can approve the whole command instead of the one call.
+    """
     host: str
     id: str
+    kept: bool
+    """
+    true: nothing waits on a connection. OneCLI kept the call and sends it itself when a person approves, unless commandOnly is true: then nothing of the call is kept and OneCLI will not send it. Collect its answer with GET /v2/agent-sessions/me/approvals/{id}. false: your open connection waits for the answer, and the call ends with that connection.
+    """
     method: str
     path: str
     """
     The path you asked for, as you sent it.
+    """
+    state: Annotated[Literal["waiting", "sending"], OpenEnum]
+    """
+    waiting: a person has not answered yet. sending: it was approved and is on its way to the service.
     """
 
 
@@ -430,6 +534,18 @@ class Approval(Model):
     """
     The app the request is for. null: not a known app.
     """
+    command: str | None
+    """
+    The command line the request came from, when the agent ran it with onecli exec: text the agent wrote, to read before answering. Set: approve_command can answer this request. null: the request carries no command.
+    """
+    command_only: Annotated[bool, Field(alias="commandOnly")]
+    """
+    true: OneCLI could not keep this call, and nothing waits for it. approve is refused (409) and always_allow is not offered (422): approve its command, or deny it. Always false when command is null.
+    """
+    command_reads_only: Annotated[bool, Field(alias="commandReadsOnly")]
+    """
+    true: this request only reads, so approving its command covers that command's reads only, and its first change asks again. false: approving its command covers every call of it to the same service, or the request has no command.
+    """
     created_at: Annotated[str | None, Field(alias="createdAt")]
     """
     ISO 8601.
@@ -439,13 +555,25 @@ class Approval(Model):
     ISO 8601. After this the request is refused unanswered.
     """
     id: str
+    kept: bool
+    """
+    true: nothing waits on a connection. OneCLI kept the call and sends it itself when it is approved, unless commandOnly is true: then nothing of the call is kept and OneCLI will not send it. false: the agent's open connection waits for the answer, and the request ends with that connection.
+    """
     request: ApprovalRequest
+    send_failure: Annotated[Literal["unreachable"] | None, Field(alias="sendFailure")]
+    """
+    unreachable: the last approval could not reach the service. Nothing was sent, and approving again tries again. null: no approval of it failed.
+    """
     service_id: Annotated[str | None, Field(alias="serviceId")]
     """
     The service an Always allow would change. Set only when the held call uses a tool of an app. null: the call is held by a key service's own level or by a rule, and always_allow is then refused.
     """
     session_id: Annotated[str | None, Field(alias="sessionId")]
     session_name: Annotated[str | None, Field(alias="sessionName")]
+    state: Annotated[Literal["waiting", "sending"], OpenEnum]
+    """
+    waiting: it can be approved or denied. sending: it was approved and is on its way to the service, so it can no longer be answered.
+    """
     status: Literal["pending"] = "pending"
     tool: str | None
     """
@@ -461,9 +589,9 @@ class ApprovalDecided(Model):
 
 
 class ApprovalDecision(Model):
-    decision: Annotated[Literal["approve", "deny", "always_allow"], OpenEnum]
+    decision: Annotated[Literal["approve", "deny", "always_allow", "approve_command"], OpenEnum]
     """
-    approve: let this request through. deny: refuse it. always_allow: let it through and stop asking for this tool on this service (admins and the owner only).
+    approve: let this request through. deny: refuse it. always_allow: let it through and stop asking for this tool on this service (admins and the owner only). Not offered for a request with commandOnly true: 422, and nothing is changed. approve_command: approve the whole command this request came from, for one run of it (whoever may approve). That run's calls to the same service go through without asking, for 15 minutes at most. Approved on a request that only reads (commandReadsOnly true), it covers reads only: the first change asks again. Another run, or another command, asks again.
     """
     vault: str
     """
@@ -478,13 +606,13 @@ class ApprovalRequest(Model):
     """
     details: list[ApprovalRequestDetail]
     """
-    What the request would do, as rows to read before answering: for a change to records, a row per record with each value it sets. Never a header, and never the body as it was sent.
+    What the request would do, as rows to read before answering: for a change to records, a row per record with each value it sets. Never a header, and never the body as it was sent. A value whose name names a secret, and a credential inside a URL, read `***`.
     """
     host: str
     method: str
     path: str
     """
-    The path the agent asked for, as it sent it.
+    The path the agent asked for, with its query. The value of a query parameter whose name marks a credential (a key, a token, a signature) reads `***`.
     """
 
 

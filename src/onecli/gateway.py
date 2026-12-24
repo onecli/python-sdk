@@ -22,7 +22,11 @@ __all__ = [
     "SERVICES_HEADER",
     "SERVICE_ID_HEADER",
     "AppUnavailableError",
+    "ApprovalAnswerTooLargeError",
+    "ApprovalCancelledError",
     "ApprovalNoLongerValidError",
+    "ApprovalPendingError",
+    "ApprovalResultUnknownError",
     "ApprovalStoreUnavailableError",
     "BadGatewayError",
     "BlockedByDefaultPolicyError",
@@ -55,6 +59,7 @@ __all__ = [
     "SessionOverError",
     "SessionPausedError",
     "ThrottledError",
+    "TooManyPendingApprovalsError",
     "UnauthenticatedError",
     "UnclearPathRefusedError",
     "UpstreamTimeoutError",
@@ -293,11 +298,116 @@ class RateLimitedError(TypedDict):
 
 
 class ManualApprovalDeniedError(TypedDict):
-    """403: a person declined the request, or its approval expired."""
+    """403: a person declined the request, or its approval expired.
+
+    ``url`` is set on one answer only: a request that could not be kept waited
+    on its connection, and nobody answered in time. It was not refused, and
+    nothing was sent. Give your person ``url``, the page where they answer,
+    and send the request again when they are ready: they answer while it
+    waits.
+    """
 
     error: Literal["manual_approval_denied"]
     message: str
     reason: Literal["declined", "expired"]
+    approval_id: str
+    url: NotRequired[str]
+
+
+class ApprovalPendingError(TypedDict):
+    """403: the request needs a person's approval, and the gateway kept it.
+
+    Nothing was sent yet. Give your person ``url``. They approve the request,
+    or the whole command it came from. Then collect the answer: send the very
+    same request again once they have approved, as an agent does by running
+    the same command again, or read the request's outcome by its id
+    (``GET /v2/agent-sessions/me/approvals/{id}``, which
+    ``onecli approvals wait <approval_id>`` calls). Do one or the other. Sent
+    before a person answers, the same request answers ``approval_pending``
+    again at once, with the same ``approval_id``: do not send it in a loop to
+    wait. A person can approve until ``expires_at`` (RFC 3339).
+
+    An outcome with the state ``command_approved`` means a person approved the
+    whole command. Nothing was sent: the agent runs the command again, and
+    that one run's requests to the service go through.
+
+    A request the gateway could not keep (a body over 1 MiB, git, a model
+    provider) answers this too when a command run with ``onecli exec`` made
+    it, and ``message`` says so. Nothing of it is stored, so the gateway never
+    sends it and it has no answer to collect: a person approves the whole
+    command or denies, and the agent runs the command again. A request whose
+    answer carries a secret (GitHub's secret scanning alerts) does not: it
+    still waits on its connection.
+
+    Once the request has its outcome, a read its service answered with a
+    status under 400, and whose answer's body was kept, gets that same answer
+    each time it is sent again, until the outcome is dropped: its outcome has
+    ``readAgain: true``. A read is a GET or HEAD that only reads: the gateway
+    does not treat a GET that runs code or changes data as one. An answer
+    larger than 1 MiB, or one dropped because the organization's kept requests
+    were at their size limit, has no kept body: its outcome has
+    ``readAgain: false``. Every other outcome is told once, and the request
+    sent again is then a new one.
+    """
+
+    error: Literal["approval_pending"]
+    message: str
+    approval_id: str
+    url: str
+    expires_at: str
+
+
+class TooManyPendingApprovalsError(TypedDict):
+    """429: the session, or its vault, has as many requests waiting as it may have.
+
+    This one was not kept and nothing was sent. A person answers the waiting
+    ones at ``url``.
+    """
+
+    error: Literal["too_many_pending_approvals"]
+    message: str
+    url: str
+
+
+class ApprovalResultUnknownError(TypedDict):
+    """403: a kept request was approved and sent, and no answer came back.
+
+    It may have run: check before sending it again.
+    """
+
+    error: Literal["approval_result_unknown"]
+    message: str
+    approval_id: str
+
+
+class ApprovalAnswerTooLargeError(TypedDict):
+    """403: a kept request was approved and sent, and its answer's body was not kept.
+
+    The body was larger than 1 MiB, or the organization's kept requests were
+    at their size limit. It ran: ``status`` is the service's own status. To
+    read an answer that was not kept, send the read with the request header
+    ``X-OneCLI-Keep: false``: it is not kept, it waits on its connection, and
+    its answer comes back whole. For a request of a command run with
+    ``onecli exec``, run the command again and ask the person to approve the
+    command.
+    """
+
+    error: Literal["approval_answer_too_large"]
+    message: str
+    approval_id: str
+    status: int
+
+
+class ApprovalCancelledError(TypedDict):
+    """403: the agent cancelled the kept request as this connection was answered.
+
+    Or it sent a call that replaced it (``X-OneCLI-Replaces``). Nothing was
+    sent. Rare: at any other time a cancelled request sent again
+    is a new request, with a new ``approval_id``.
+    """
+
+    error: Literal["approval_cancelled"]
+    message: str
     approval_id: str
 
 
@@ -508,6 +618,11 @@ GatewayError = (
     | UnclearPathRefusedError
     | RateLimitedError
     | ManualApprovalDeniedError
+    | ApprovalPendingError
+    | TooManyPendingApprovalsError
+    | ApprovalResultUnknownError
+    | ApprovalAnswerTooLargeError
+    | ApprovalCancelledError
     | ApprovalNoLongerValidError
     | GatewayRestartingError
     | ApprovalStoreUnavailableError
@@ -550,6 +665,11 @@ GATEWAY_ERROR_CODES: Final = frozenset(
         "unclear_path_refused",
         "rate_limited",
         "manual_approval_denied",
+        "approval_pending",
+        "too_many_pending_approvals",
+        "approval_result_unknown",
+        "approval_answer_too_large",
+        "approval_cancelled",
         "approval_no_longer_valid",
         "gateway_restarting",
         "approval_store_unavailable",
@@ -583,6 +703,12 @@ def parse_gateway_error(body: object) -> GatewayError | None:
     ``message``, so a provider body that only shares a code name, like
     ``{"error": "rate_limited"}``, is not taken for one.
 
+    For a provider whose clients read errors in a format of their own (Google,
+    Stripe, Slack and others), the gateway answers in that format and puts its
+    own error under ``onecli``. That is the one returned here. Slack's comes
+    with status 200, as every error of Slack's does, so there read the body
+    whatever the status.
+
     ```python
     response = httpx.get("https://gmail.googleapis.com/gmail/v1/users/me")
     if response.is_error:
@@ -595,9 +721,14 @@ def parse_gateway_error(body: object) -> GatewayError | None:
     if not isinstance(body, dict):
         return None
     fields = cast("dict[str, object]", body)
+    if "onecli" in fields:
+        own = fields["onecli"]
+        if not isinstance(own, dict):
+            return None
+        fields = cast("dict[str, object]", own)
     code = fields.get("error")
     if not isinstance(code, str) or not isinstance(fields.get("message"), str):
         return None
     if code not in GATEWAY_ERROR_CODES:
         return None
-    return cast("GatewayError", body)
+    return cast("GatewayError", fields)
