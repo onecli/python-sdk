@@ -416,6 +416,7 @@ Ids, and the one value a call is about (a key's new value, a version), come firs
 | `auth_keys.revoke(machine_id, key_id, end_sessions=)` | `DELETE /v2/machines/:id/auth-keys/:keyId` |
 | `keys.list()`, `keys.iterate()`, `keys.get(id)`, `keys.revoke(id, revoke_auth_keys=)` (a key cannot make a key) | `/v2/keys` |
 | `org_rules.list()`, `.get(id)`, `.create(name=, action=, ...)`, `.update(id, ...)`, `.delete(id)` | `/v2/org/rules` |
+| `org_mcp_apps.list()`, `.set(id, allowed=)` (the chat apps that may connect over MCP. Only an admin's key changes one, and `allowed=False` ends the agent sessions the app started) | `/v2/org/mcp-apps` |
 | `activity.list(vault=, session=, result=, from_=, to=)`, `activity.iterate()` | `GET /v2/activity` |
 | `activity.usage(days=, vault=, session=)` (`days`: 4, 14 or 30) | `GET /v2/usage` |
 | `health()` | `GET /v2/health`. Needs no key. |

@@ -34,7 +34,14 @@ STARTED = {
     "provider": "e2b",
     "runtime": "linux",
     "status": "live",
-    "startedBy": {"via": "key", "person": "Dana", "keyName": "ci", "yourKey": None},
+    "startedBy": {
+        "via": "key",
+        "person": "Dana",
+        "keyName": "ci",
+        "yourKey": None,
+        "identity": None,
+        "mcpApp": None,
+    },
     "services": [
         {"id": "svc_1", "kind": "api_key", "name": "Stripe", "app": None, "shared": False},
         {"id": "svc_2", "kind": "app", "name": "GitHub", "app": "github"},

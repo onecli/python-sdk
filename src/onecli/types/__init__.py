@@ -45,8 +45,11 @@ from onecli.types._openapi import (
     LlmKeyCreate,
     Machine,
     MachineCreatedBy,
+    McpApp,
     NetworkTarget,
     NewAuthKey,
+    OrgMcpApp,
+    OrgMcpAppChange,
     OrgRule,
     OrgRuleAppTarget,
     OrgRuleCondition,
@@ -135,9 +138,13 @@ __all__ = [
     "LlmProvider",
     "Machine",
     "MachineCreatedBy",
+    "McpApp",
     "Model",
     "NetworkTarget",
     "NewAuthKey",
+    "OrgMcpApp",
+    "OrgMcpAppChange",
+    "OrgMcpAppId",
     "OrgRule",
     "OrgRuleAction",
     "OrgRuleAppTarget",
@@ -270,6 +277,8 @@ SessionCheckDecision = Literal[
     "allowed", "blocked", "needs_approval", "no_service", "destination_refused", "unknown"
 ]
 LlmProvider = Literal["anthropic", "openai"]
+OrgMcpAppId = Literal["chatgpt", "claude", "claude-code", "codex", "vscode", "other"]
+"""The known chat apps, and ``other`` for every app OneCLI does not know."""
 OrgRuleAction = Literal["allow", "block"]
 RateLimitWindow = Literal["minute", "hour", "day"]
 UsageDays = Literal[4, 14, 30]

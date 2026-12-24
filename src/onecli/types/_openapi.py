@@ -215,6 +215,17 @@ class AgentSessionDetails(Model):
     vault_id: Annotated[str, Field(alias="vaultId")]
 
 
+class AgentSessionGatewayCa(Model):
+    fingerprint: str
+    """
+    Names the list: sha256: and the hex SHA-256 of its certificates' DER bytes, in order.
+    """
+    pem: str
+    """
+    The certificates, PEM, one after the other.
+    """
+
+
 class AgentSessionHeldCall(Model):
     command_only: Annotated[bool, Field(alias="commandOnly")]
     """
@@ -311,13 +322,17 @@ class AgentSessionStartedBy(Model):
     """
     The API key's name, for key. null otherwise.
     """
+    mcp_app: Annotated[McpApp | None, Field(alias="mcpApp")]
+    """
+    For mcp: the chat app the person connected. null otherwise.
+    """
     person: str | None
     """
     The member's name, else their email: who started it, or who approved its request. For a device: its person. null: a machine identity started it, or that account is gone and the session works no more.
     """
-    via: Annotated[Literal["dashboard", "key", "request", "identity"], OpenEnum]
+    via: Annotated[Literal["dashboard", "key", "request", "identity", "mcp"], OpenEnum]
     """
-    dashboard: a person in the dashboard. key: an API key. request: a person approved the agent's own request. identity: a machine identity's auth key, or a device key (onecli run on a signed-in device).
+    dashboard: a person in the dashboard. key: an API key. request: a person approved the agent's own request. identity: a machine identity's auth key, or a device key (onecli run on a signed-in device). mcp: a person connected a chat app over MCP.
     """
     your_key: Annotated[AgentSessionStartingKey | None, Field(alias="yourKey")]
 
@@ -1294,6 +1309,80 @@ class MachineCreatedBy(Model):
     """
 
 
+class McpApp(Model):
+    id: Annotated[Literal["chatgpt", "claude", "claude-code", "codex", "vscode", "other"], OpenEnum]
+    """
+    Which chat app. other: an app OneCLI does not know, named by the host of its client id.
+    """
+    name: str
+    """
+    The app's name. For other: the host of its client id, the one thing about it that is proved.
+    """
+
+
+class McpAuthorization(Model):
+    app: McpApp
+    claimed_name: Annotated[str | None, Field(alias="claimedName")]
+    """
+    The name an app OneCLI does not know gives itself. Its own claim: show it as plain text beside app.name. null for an app OneCLI knows.
+    """
+    expires_at: Annotated[str, Field(alias="expiresAt")]
+    """
+    ISO 8601. After this the request cannot be decided.
+    """
+    id: str
+    return_host: Annotated[str, Field(alias="returnHost")]
+    """
+    The host the person is sent back to once they decide.
+    """
+    vault_id: Annotated[str | None, Field(alias="vaultId")]
+    """
+    Set when the app connected to one vault's own address: it can be approved for that vault only. null: the person picks a vault.
+    """
+
+
+class McpAuthorizationApprove(Model):
+    decision: Literal["approve"] = "approve"
+    expires_at: Annotated[str | None, Field(alias="expiresAt")] = None
+    """
+    ISO 8601. When the session stops. 5 minutes to 90 days ahead.
+    """
+    expires_in: Annotated[int | None, Field(alias="expiresIn")] = None
+    """
+    How long the session runs, in seconds from now. 5 minutes to 90 days.
+    """
+    no_expiry: Annotated[Literal[True] | None, Field(alias="noExpiry")] = None
+    """
+    true: the session runs until someone ends it.
+    """
+    services: Literal["all"] | list[str]
+    """
+    The services the session may use: their ids, or "all" for every service the vault has now, its own and the ones shared with it. A service added to the vault later is not in the session. An id that is not a live service of the vault: 404, and nothing is started.
+    """
+    vault_id: Annotated[str, Field(alias="vaultId")]
+    """
+    The vault the app may use. One you can use, in the organization of this call.
+    """
+
+
+class McpAuthorizationDecided(Model):
+    redirect_to: Annotated[str, Field(alias="redirectTo")]
+    """
+    Where to send the person's browser now: the app's own return address, with the answer on it. After an approval it carries a code that works once, for a minute.
+    """
+
+
+class McpAuthorizationDeny(Model):
+    decision: Literal["deny"] = "deny"
+
+
+class McpAuthorizationDecision(RootModel[McpAuthorizationApprove | McpAuthorizationDeny]):
+    root: McpAuthorizationApprove | McpAuthorizationDeny
+    """
+    approve: let the app use one vault, for the services and until the end you choose. Send at most one of expiresIn, expiresAt and noExpiry. None: 30 days. deny: refuse the app.
+    """
+
+
 class Me(Model):
     active_organization_id: Annotated[str | None, Field(alias="activeOrganizationId")]
     """
@@ -1469,6 +1558,32 @@ class OrgAppSummaryGroup(Model):
     name: str
 
 
+class OrgMcpApp(Model):
+    allowed: bool
+    """
+    Whether the app may connect to this organization's vaults.
+    """
+    id: Annotated[Literal["chatgpt", "claude", "claude-code", "codex", "vscode", "other"], OpenEnum]
+    """
+    Which chat app. other: an app OneCLI does not know, named by the host of its client id.
+    """
+    name: str
+    """
+    The app's name. For other: Other apps.
+    """
+
+
+class OrgMcpAppChange(OrgMcpApp):
+    ended_session_count: Annotated[int, Field(alias="endedSessionCount")]
+    """
+    Agent sessions the app had started that this change ended. 0 when the app was turned on, or was off already.
+    """
+
+
+class OrgMcpAppSwitch(Model):
+    allowed: bool
+
+
 class OrgRule(Model):
     action: str
     conditions: list[OrgRuleCondition] | dict[str, list[str]] | None
@@ -1640,7 +1755,11 @@ class PathTemplateInjection(Model):
     path_template: Annotated[str, Field(alias="pathTemplate")]
 
 
-class PermissionSummary(Model):
+class PermissionLevelCounts(Model):
+    """
+    The app's tools that read, or those that write, counted by level. All zero for a key, which has no tools: its level is service.
+    """
+
     allow: int
     """
     Tools always allowed.
@@ -1653,10 +1772,43 @@ class PermissionSummary(Model):
     """
     Tools refused.
     """
+
+
+class PermissionSummary(Model):
+    allow: int
+    """
+    Tools always allowed.
+    """
+    ask: int
+    """
+    Tools that need approval.
+    """
+    exhaustive: bool
+    """
+    true: the app's tools are every request it can make (a database), so otherReads and otherWrites decide no request. false: a request outside the tools gets one of those two levels.
+    """
+    never: int
+    """
+    Tools refused.
+    """
+    other_reads: Annotated[
+        Annotated[Literal["allow", "ask", "never"], OpenEnum] | None, Field(alias="otherReads")
+    ]
+    """
+    The level of a GET or HEAD request that is none of the app's tools. On a key it is the same as service. On an app that takes one level it is too, from its next save: permissions stored before can still hold two. null: not set.
+    """
+    other_writes: Annotated[
+        Annotated[Literal["allow", "ask", "never"], OpenEnum] | None, Field(alias="otherWrites")
+    ]
+    """
+    The level of any other request that is none of the app's tools: create, update, delete. On a key, and on an app that takes one level, as for otherReads. null: not set.
+    """
+    read: PermissionLevelCounts
     service: Annotated[Literal["allow", "ask", "never"], OpenEnum] | None
     """
     allow: always allowed. ask: a person approves each call first. never, on a service: the service's credential is not given to the agent session's calls, and they are sent without it. never, on a tool: the tool is refused. A service at never with a tool above never: that tool works and every other call to the service is refused. null: not set. The gateway gives agent sessions nothing from the service until a level is set, and tells the agent permission_not_set.
     """
+    write: PermissionLevelCounts
 
 
 class QueryParamInjection(Model):
@@ -1787,9 +1939,25 @@ class ServiceOnOff(Model):
 
 
 class ServicePermissions(Model):
+    other_reads: Annotated[
+        Annotated[Literal["allow", "ask", "never"], OpenEnum] | None, Field(alias="otherReads")
+    ]
+    """
+    The level of a GET or HEAD request that is none of the app's tools. On a key it is the same as service. On an app that takes one level it is too, from its next save: permissions stored before can still hold two. null: not set.
+    """
+    other_split: Annotated[bool, Field(alias="otherSplit")]
+    """
+    Whether a save can set otherReads and otherWrites apart on this service. false: a key, an app with no tools, and an app where the method does not say what a request does (AWS, Salesforce, Vertex AI, a database).
+    """
+    other_writes: Annotated[
+        Annotated[Literal["allow", "ask", "never"], OpenEnum] | None, Field(alias="otherWrites")
+    ]
+    """
+    The level of any other request that is none of the app's tools: create, update, delete. On a key, and on an app that takes one level, as for otherReads. null: not set.
+    """
     service: Annotated[Literal["allow", "ask", "never"], OpenEnum] | None
     """
-    allow: always allowed. ask: a person approves each call first. never, on a service: the service's credential is not given to the agent session's calls, and they are sent without it. never, on a tool: the tool is refused. A service at never with a tool above never: that tool works and every other call to the service is refused. null: not set. The gateway gives agent sessions nothing from the service until a level is set, and tells the agent permission_not_set.
+    The service's own level. For an app whose otherReads and otherWrites differ, the stricter of the two.
     """
     tools: list[ToolPermission]
     """
@@ -1798,7 +1966,22 @@ class ServicePermissions(Model):
 
 
 class ServicePermissionsWrite(Model):
+    other_reads: Annotated[
+        Annotated[Literal["allow", "ask", "never"], OpenEnum] | None, Field(alias="otherReads")
+    ] = None
+    """
+    An app's level for a GET or HEAD request that is none of its tools. Left out: the same as service. 422 on a key, with service null, and when it differs from otherWrites on a service whose otherSplit is false.
+    """
+    other_writes: Annotated[
+        Annotated[Literal["allow", "ask", "never"], OpenEnum] | None, Field(alias="otherWrites")
+    ] = None
+    """
+    An app's level for any other request that is none of its tools. Left out: the same as service. 422 as for otherReads.
+    """
     service: Annotated[Literal["allow", "ask", "never"], OpenEnum] | None
+    """
+    The service's own level, and the level of every tool the body does not name. null with no tools clears the permissions.
+    """
     tools: list[ToolPermissionWrite] | None = None
 
 
@@ -2575,6 +2758,10 @@ class Vault(Model):
     logo_url: Annotated[str | None, Field(alias="logoUrl")]
     """
     The URL of the vault's image, drawn in place of its lock or initials. It needs no credential, and changes on every upload. null: it has none.
+    """
+    mcp_url: Annotated[str, Field(alias="mcpUrl")]
+    """
+    The vault's own MCP address. A chat app that connects to it is approved for this vault and no other.
     """
     member_count: Annotated[int, Field(alias="memberCount")]
     """

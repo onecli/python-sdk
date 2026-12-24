@@ -37,6 +37,9 @@ from onecli.types import (
     LlmProvider,
     Machine,
     NewAuthKey,
+    OrgMcpApp,
+    OrgMcpAppChange,
+    OrgMcpAppId,
     OrgRule,
     OrgRuleAction,
     OrgRuleCondition,
@@ -74,6 +77,7 @@ __all__ = [
     "AuthKeys",
     "Keys",
     "Machines",
+    "OrgMcpApps",
     "OrgRules",
     "ServiceReads",
     "Services",
@@ -1775,6 +1779,42 @@ class OrgRules:
         self._http.json(
             "DELETE", f"/v2/org/rules/{seg(rule_id)}", timeout=timeout, max_retries=max_retries
         )
+
+
+class OrgMcpApps:
+    """The chat apps that may connect to the organization's vaults over MCP."""
+
+    def __init__(self, http: Http) -> None:
+        self._http = http
+
+    def list(
+        self, *, timeout: float | None = None, max_retries: int | None = None
+    ) -> builtins.list[OrgMcpApp]:
+        """Every known chat app, and ``other`` for the rest, each with whether it may connect."""
+        data = self._http.json("GET", "/v2/org/mcp-apps", timeout=timeout, max_retries=max_retries)
+        return decode(builtins.list[OrgMcpApp], _data_of(data))
+
+    def set(
+        self,
+        app_id: OrgMcpAppId,
+        *,
+        allowed: bool,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> OrgMcpAppChange:
+        """Let a chat app connect, or stop it. Admins only.
+
+        ``allowed=False`` ends every agent session the app started in the
+        organization, at once: ``ended_session_count`` says how many.
+        """
+        data = self._http.json(
+            "PATCH",
+            f"/v2/org/mcp-apps/{seg(app_id)}",
+            body={"allowed": allowed},
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        return decode(OrgMcpAppChange, data)
 
 
 class Activities:

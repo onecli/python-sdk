@@ -264,12 +264,9 @@ class AgentSession(SandboxSession):
     """What the session was given when it started. Never a value."""
     service_count: int
     request_count: int
-    """How many requests the session has sent through the gateway, whatever was decided.
-
-    Counted up to 1000.
-    """
+    """How many requests the session has sent through the gateway, whatever was decided."""
     request_count_capped: bool
-    """True: the session sent more than ``request_count`` says."""
+    """True: the session sent more than ``request_count``, which stops counting at 1000."""
     created_at: str
     ended_at: str | None
     last_used_at: str | None
