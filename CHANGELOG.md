@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/onecli/python-sdk/compare/v0.11.0...v0.12.0) (2026-12-24)
+
+
+### Features
+
+* org_mcp_apps, a vault's mcp_url and sessions a chat app started ([#30](https://github.com/onecli/python-sdk/issues/30)) ([ad8bf30](https://github.com/onecli/python-sdk/commit/ad8bf303a99a3e46c7339da2b7dedaae22aa5578))
+
 ## [0.11.0](https://github.com/onecli/python-sdk/compare/v0.10.0...v0.11.0) (2026-12-22)
 
 
